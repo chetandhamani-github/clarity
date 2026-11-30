@@ -13,6 +13,7 @@ interface SmsStoreState {
   // Actions
   refreshAnalytics: () => Promise<void>;
   refreshReviewQueueCount: () => Promise<void>;
+  syncPendingTransactions: (options?: { openPrompt?: boolean }) => Promise<ParsedTransaction[]>;
   setPendingTransactions: (txs: ParsedTransaction[]) => void;
   openTransactionPrompt: () => void;
   closeTransactionPrompt: () => void;
@@ -22,6 +23,8 @@ interface SmsStoreState {
   ) => Promise<number>;
   dismissPendingTransactions: (idsToDismiss?: string[]) => Promise<void>;
 }
+
+let importInFlight: Promise<number> | null = null;
 
 export const useSmsStore = create<SmsStoreState>((set, get) => ({
   analytics: null,
@@ -47,6 +50,30 @@ export const useSmsStore = create<SmsStoreState>((set, get) => ({
     }
   },
 
+  syncPendingTransactions: async (options?: { openPrompt?: boolean }) => {
+    if (typeof SmsDao.getUnlinkedParsedTransactions !== 'function') {
+      return get().pendingTransactions;
+    }
+
+    const rawUnlinked = await SmsDao.getUnlinkedParsedTransactions();
+    const deduplicated =
+      rawUnlinked.length > 1 &&
+      typeof NotificationLedgerService.collapseUnlinkedDuplicates === 'function'
+        ? await NotificationLedgerService.collapseUnlinkedDuplicates(rawUnlinked).catch(
+            () => rawUnlinked
+          )
+        : rawUnlinked;
+
+    if (deduplicated.length > 0 || get().pendingTransactions.length > 0) {
+      get().setPendingTransactions(deduplicated);
+      if (options?.openPrompt && deduplicated.length > 0) {
+        get().openTransactionPrompt();
+      }
+    }
+
+    return deduplicated;
+  },
+
   setPendingTransactions: (txs: ParsedTransaction[]) => {
     set((state) => ({
       pendingTransactions: txs,
@@ -68,46 +95,63 @@ export const useSmsStore = create<SmsStoreState>((set, get) => ({
     selectedIds?: string[],
     accountOverrides?: Record<string, string>
   ) => {
-    const { pendingTransactions } = get();
-    if (pendingTransactions.length === 0) return 0;
-
-    const toImport = selectedIds
-      ? pendingTransactions.filter((tx) => selectedIds.includes(tx.id))
-      : pendingTransactions;
-    const toDeny = selectedIds
-      ? pendingTransactions.filter((tx) => !selectedIds.includes(tx.id))
-      : [];
-
-    if (toDeny.length > 0) {
-      await SmsDao.markParsedTransactionsDenied(toDeny.map((tx) => tx.id));
+    if (importInFlight) {
+      return importInFlight;
     }
 
-    if (toImport.length > 0) {
-      await NotificationLedgerService.importParsedTransactions(toImport, { accountOverrides });
-    }
+    importInFlight = (async () => {
+      const { pendingTransactions } = get();
+      if (pendingTransactions.length === 0) return 0;
 
-    let remainingUnlinked: ParsedTransaction[] = [];
-    let importedCount = toImport.length;
-    if (typeof SmsDao.getUnlinkedParsedTransactions === 'function') {
-      try {
-        remainingUnlinked = await SmsDao.getUnlinkedParsedTransactions();
-        const unlinkedIdSet = new Set(remainingUnlinked.map((tx) => tx.id));
-        importedCount = toImport.filter((tx) => !unlinkedIdSet.has(tx.id)).length;
-      } catch {
-        remainingUnlinked = [];
+      const toImport = selectedIds
+        ? pendingTransactions.filter((tx) => selectedIds.includes(tx.id))
+        : pendingTransactions;
+      const toDeny = selectedIds
+        ? pendingTransactions.filter((tx) => !selectedIds.includes(tx.id))
+        : [];
+
+      if (toDeny.length > 0) {
+        await SmsDao.markParsedTransactionsDenied(toDeny.map((tx) => tx.id));
       }
-    }
 
-    set((state) => ({
-      pendingTransactions: remainingUnlinked,
-      isPromptVisible:
-        remainingUnlinked.length === 0 || importedCount > 0 ? false : state.isPromptVisible,
-    }));
+      if (toImport.length > 0) {
+        await NotificationLedgerService.importParsedTransactions(toImport, { accountOverrides });
+      }
 
-    await get().refreshAnalytics();
-    await get().refreshReviewQueueCount();
+      let remainingUnlinked: ParsedTransaction[] = [];
+      let importedCount = toImport.length;
+      if (typeof SmsDao.getUnlinkedParsedTransactions === 'function') {
+        try {
+          const rawRemaining = await SmsDao.getUnlinkedParsedTransactions();
+          remainingUnlinked =
+            rawRemaining.length > 1 &&
+            typeof NotificationLedgerService.collapseUnlinkedDuplicates === 'function'
+              ? await NotificationLedgerService.collapseUnlinkedDuplicates(rawRemaining).catch(
+                  () => rawRemaining
+                )
+              : rawRemaining;
+          const unlinkedIdSet = new Set(remainingUnlinked.map((tx) => tx.id));
+          importedCount = toImport.filter((tx) => !unlinkedIdSet.has(tx.id)).length;
+        } catch {
+          remainingUnlinked = [];
+        }
+      }
 
-    return importedCount;
+      set((state) => ({
+        pendingTransactions: remainingUnlinked,
+        isPromptVisible:
+          remainingUnlinked.length === 0 || importedCount > 0 ? false : state.isPromptVisible,
+      }));
+
+      await get().refreshAnalytics();
+      await get().refreshReviewQueueCount();
+
+      return importedCount;
+    })().finally(() => {
+      importInFlight = null;
+    });
+
+    return importInFlight;
   },
 
   dismissPendingTransactions: async (idsToDismiss?: string[]) => {
@@ -116,10 +160,19 @@ export const useSmsStore = create<SmsStoreState>((set, get) => ({
     if (ids.length > 0) {
       await SmsDao.markParsedTransactionsDenied(ids);
     }
-    set({
-      pendingTransactions: [],
-      isPromptVisible: false,
-    });
+    if (idsToDismiss) {
+      const dismissedSet = new Set(ids);
+      const remaining = pendingTransactions.filter((tx) => !dismissedSet.has(tx.id));
+      set({
+        pendingTransactions: remaining,
+        isPromptVisible: remaining.length > 0 ? get().isPromptVisible : false,
+      });
+    } else {
+      set({
+        pendingTransactions: [],
+        isPromptVisible: false,
+      });
+    }
     await get().refreshAnalytics();
   },
 }));

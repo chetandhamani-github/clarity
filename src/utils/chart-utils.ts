@@ -152,3 +152,55 @@ export function buildStartMidEndLabels(dates: readonly string[]): string[] {
   const mid = formatShortMmDd(dates[Math.floor((dates.length - 1) / 2)]);
   return [start, mid, end];
 }
+
+export interface ChartPointDelta {
+  amountDelta: number;
+  percentDelta: number;
+  isPositive: boolean;
+}
+
+/**
+ * Resolves a local horizontal touch coordinate inside a line chart to the nearest data point index.
+ */
+export function resolveChartPointIndexFromX(
+  localX: number,
+  chartWidth: number,
+  pointCount: number,
+  sideInset: number = 0
+): number {
+  if (!Number.isFinite(pointCount) || pointCount <= 1) return 0;
+  const safeInset = Number.isFinite(sideInset) && sideInset > 0 ? sideInset : 0;
+  const plotWidth = chartWidth - safeInset * 2;
+  if (!Number.isFinite(plotWidth) || plotWidth <= 0 || !Number.isFinite(localX)) {
+    return 0;
+  }
+  const clampedX = Math.max(0, Math.min(plotWidth, localX - safeInset));
+  const ratio = clampedX / plotWidth;
+  return Math.max(0, Math.min(pointCount - 1, Math.round(ratio * (pointCount - 1))));
+}
+
+/**
+ * Computes absolute and percentage change for a chart point relative to a baseline value.
+ */
+export function computeChartPointDelta(
+  value: number,
+  baselineValue: number
+): ChartPointDelta {
+  const safeValue = Number.isFinite(value) ? value : 0;
+  const safeBaseline = Number.isFinite(baselineValue) ? baselineValue : 0;
+  const amountDelta = safeValue - safeBaseline;
+
+  let percentDelta = 0;
+  if (Math.abs(safeBaseline) <= VARIANCE_EPSILON) {
+    percentDelta =
+      amountDelta > VARIANCE_EPSILON ? 100 : amountDelta < -VARIANCE_EPSILON ? -100 : 0;
+  } else {
+    percentDelta = (amountDelta / Math.abs(safeBaseline)) * 100;
+  }
+
+  return {
+    amountDelta,
+    percentDelta,
+    isPositive: amountDelta >= -VARIANCE_EPSILON,
+  };
+}

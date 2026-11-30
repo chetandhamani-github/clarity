@@ -34,8 +34,11 @@ public class DeviceController {
                     content = @Content(schema = @Schema(implementation = ErrorResponse.class)))
     })
     public ResponseEntity<DeviceRegistrationResponse> registerDevice(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
             @Valid @RequestBody DeviceRegistrationRequest request) {
-        DeviceRegistrationResponse response = deviceService.registerDevice(request);
+        DeviceRegistrationResponse response = (authHeader != null && !authHeader.isBlank())
+                ? deviceService.registerDevice(request, authHeader)
+                : deviceService.registerDevice(request);
         return ResponseEntity.ok(response);
     }
 
@@ -49,8 +52,11 @@ public class DeviceController {
     })
     public ResponseEntity<DeviceStatusResponse> getDeviceStatus(
             @Parameter(description = "Device unique installation ID", required = true, example = "d9f8c12a-89a1-432a-bc91-239104812f81")
-            @PathVariable String installationId) {
-        DeviceStatusResponse response = deviceService.getDeviceStatus(installationId);
+            @PathVariable String installationId,
+            @RequestHeader(value = "X-Device-Key", required = false) String deviceKey) {
+        DeviceStatusResponse response = (deviceKey != null && !deviceKey.isBlank())
+                ? deviceService.getDeviceStatus(installationId, deviceKey)
+                : deviceService.getDeviceStatus(installationId);
         return ResponseEntity.ok(response);
     }
 }

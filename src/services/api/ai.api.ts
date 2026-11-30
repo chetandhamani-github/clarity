@@ -11,7 +11,16 @@ import type {
   MonthlyDigestPayload,
   MonthlyDigestResult,
 } from './types';
-import { getInstallationId } from '@/utils/installationId';
+import { getCachedDeviceKey, getInstallationId } from '@/utils/installationId';
+
+function buildAiHeaders(): Record<string, string> {
+  const installationId = getInstallationId();
+  const deviceKey = getCachedDeviceKey?.();
+  return {
+    'X-Installation-Id': installationId,
+    ...(deviceKey ? { 'X-Device-Key': deviceKey } : {}),
+  };
+}
 
 /**
  * Classifies a raw merchant or UPI string using backend AI.
@@ -19,11 +28,8 @@ import { getInstallationId } from '@/utils/installationId';
 export async function categorizeTransactionWithAi(
   payload: AiCategorizePayload
 ): Promise<AiCategorizeResult> {
-  const installationId = getInstallationId();
   return apiClient.post<AiCategorizeResult>('/api/v1/ai/categorize', payload, {
-    headers: {
-      'X-Installation-Id': installationId,
-    },
+    headers: buildAiHeaders(),
     timeoutMs: 30000,
   });
 }
@@ -31,14 +37,9 @@ export async function categorizeTransactionWithAi(
 /**
  * Multimodal OCR receipt scanner: extracts merchant, date, total, tax, and line-item splits.
  */
-export async function scanReceiptWithAi(
-  payload: ReceiptScanPayload
-): Promise<ReceiptScanResult> {
-  const installationId = getInstallationId();
+export async function scanReceiptWithAi(payload: ReceiptScanPayload): Promise<ReceiptScanResult> {
   return apiClient.post<ReceiptScanResult>('/api/v1/ai/receipt-scan', payload, {
-    headers: {
-      'X-Installation-Id': installationId,
-    },
+    headers: buildAiHeaders(),
     timeoutMs: 90000,
   });
 }
@@ -46,14 +47,9 @@ export async function scanReceiptWithAi(
 /**
  * Conversational financial copilot: answers queries using anonymized context.
  */
-export async function chatWithFinancialCopilot(
-  payload: AiChatPayload
-): Promise<AiChatResult> {
-  const installationId = getInstallationId();
+export async function chatWithFinancialCopilot(payload: AiChatPayload): Promise<AiChatResult> {
   return apiClient.post<AiChatResult>('/api/v1/ai/chat', payload, {
-    headers: {
-      'X-Installation-Id': installationId,
-    },
+    headers: buildAiHeaders(),
     timeoutMs: 90000,
   });
 }
@@ -64,11 +60,8 @@ export async function chatWithFinancialCopilot(
 export async function parseVoiceTransactionWithAi(
   payload: VoiceParsePayload
 ): Promise<VoiceParseResult> {
-  const installationId = getInstallationId();
   return apiClient.post<VoiceParseResult>('/api/v1/ai/voice-parse', payload, {
-    headers: {
-      'X-Installation-Id': installationId,
-    },
+    headers: buildAiHeaders(),
     timeoutMs: 45000,
   });
 }
@@ -79,11 +72,8 @@ export async function parseVoiceTransactionWithAi(
 export async function fetchMonthlyAiDigest(
   payload: MonthlyDigestPayload
 ): Promise<MonthlyDigestResult> {
-  const installationId = getInstallationId();
   return apiClient.post<MonthlyDigestResult>('/api/v1/ai/digest', payload, {
-    headers: {
-      'X-Installation-Id': installationId,
-    },
+    headers: buildAiHeaders(),
     timeoutMs: 45000,
   });
 }

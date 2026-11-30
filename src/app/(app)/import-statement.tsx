@@ -40,9 +40,10 @@ import {
 } from '@/services/export/statement-import-helpers';
 import { getTransactions, insertTransaction } from '@/services/database/transaction-dao';
 import { updateAccountBalance } from '@/services/database/account-dao';
+import { computeAccountTransactionDelta } from '@/services/database/reconciliation-service';
 import { queueAutoBackup } from '@/services/cloud/google-drive-service';
 import { ACCOUNT_TYPES } from '@/types';
-import { formatCurrency, formatDate } from '@/utils/format';
+import { formatCurrency, formatDate, formatLocalDate, parseDateSafely } from '@/utils/format';
 import { getAccountTypeIcon, getBankBranding, getCategoryIcon } from '@/utils/icons';
 
 const PREVIEW_COLLAPSED_COUNT = 15;
@@ -486,20 +487,14 @@ export default function ImportStatementScreen() {
         let targetSyncedBalance = signedStatementBalance;
 
         if (statementDate) {
+          const statementLocalYmd = formatLocalDate(parseDateSafely(statementDate));
           const allAccountTxs = await getTransactions({ accountId: selectedAccountId });
           const newerTxs = allAccountTxs.filter(
-            (tx) => tx.date && tx.date.slice(0, 10) > statementDate.slice(0, 10)
+            (tx) => tx.date && formatLocalDate(parseDateSafely(tx.date)) > statementLocalYmd
           );
           let newerDelta = 0;
           for (const tx of newerTxs) {
-            if (tx.type === 'income') {
-              newerDelta += tx.amount;
-            } else if (tx.type === 'expense') {
-              newerDelta -= tx.amount;
-            } else if (tx.type === 'transfer') {
-              if (tx.accountId === selectedAccountId) newerDelta -= tx.amount;
-              else if (tx.toAccountId === selectedAccountId) newerDelta += tx.amount;
-            }
+            newerDelta += computeAccountTransactionDelta(selectedAccountId, tx);
           }
           targetSyncedBalance = Math.round((signedStatementBalance + newerDelta) * 100) / 100;
         }

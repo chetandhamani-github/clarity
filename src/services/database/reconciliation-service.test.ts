@@ -2,6 +2,7 @@ import {
   getAccountReconciliationStatus,
   createBalanceAdjustmentEntry,
   isTransactionAfterSnapshot,
+  LINKED_SMS_BALANCE_SNAPSHOT_SQL,
 } from './reconciliation-service';
 import { getDatabase } from './index';
 import { getAccountById } from './account-dao';
@@ -190,5 +191,50 @@ describe('Reconciliation Service', () => {
     expect(
       isTransactionAfterSnapshot(localSnapYmd, '2026-11-27T21:00:00.000Z', snapshotIso)
     ).toBe(true);
+  });
+
+  it('resolves paired transfer CREDIT snapshot on credited destination account and nets subsequent transfers', async () => {
+    (getAccountById as jest.Mock).mockResolvedValueOnce({
+      id: 'acc-hdfc',
+      name: 'HDFC Savings',
+      type: 'savings',
+      balance: 14500,
+    });
+    mockDb.getFirstAsync.mockResolvedValueOnce({
+      available_balance: 12000,
+      transaction_date: '2026-11-27T10:00:00.000Z',
+      transaction_id: 'tx-paired-transfer',
+    });
+    mockDb.getAllAsync.mockResolvedValueOnce([
+      {
+        id: 'tx-incoming-transfer',
+        amount: 3000,
+        type: 'transfer',
+        account_id: 'acc-debt',
+        to_account_id: 'acc-hdfc',
+        date: '2026-11-27T11:00:00.000Z',
+        created_at: '2026-11-27T11:00:00.000Z',
+      },
+      {
+        id: 'tx-outgoing-transfer',
+        amount: 500,
+        type: 'transfer',
+        account_id: 'acc-hdfc',
+        to_account_id: 'acc-wallet',
+        date: '2026-11-27T12:00:00.000Z',
+        created_at: '2026-11-27T12:00:00.000Z',
+      },
+    ]);
+
+    const status = await getAccountReconciliationStatus('acc-hdfc');
+
+    expect(mockDb.getFirstAsync).toHaveBeenCalledWith(LINKED_SMS_BALANCE_SNAPSHOT_SQL, [
+      'acc-hdfc',
+      'acc-hdfc',
+    ]);
+    expect(status?.statementBalance).toBe(12000);
+    expect(status?.calculatedBalance).toBe(14500);
+    expect(status?.discrepancy).toBe(0);
+    expect(status?.hasDiscrepancy).toBe(false);
   });
 });

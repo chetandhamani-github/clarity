@@ -215,6 +215,7 @@ export class NotificationParsingService {
     options: {
       parseTransactions?: boolean;
       parseBills?: boolean;
+      deferPromptSync?: boolean;
     } = {}
   ): Promise<NotificationParseResult> {
     if (this.isResetInProgress) {
@@ -231,14 +232,46 @@ export class NotificationParsingService {
     return run;
   }
 
+  private static async syncPromptQueue(
+    fallbackTx?: ParsedTransaction,
+    openPrompt: boolean = false
+  ): Promise<void> {
+    let pendingForPrompt = fallbackTx ? [fallbackTx] : [];
+    if (typeof SmsDao.getUnlinkedParsedTransactions === 'function') {
+      const dbUnlinked = await SmsDao.getUnlinkedParsedTransactions().catch(() => []);
+      if (dbUnlinked.length > 0) {
+        pendingForPrompt =
+          dbUnlinked.length > 1 &&
+          typeof NotificationLedgerService.collapseUnlinkedDuplicates === 'function'
+            ? await NotificationLedgerService.collapseUnlinkedDuplicates(dbUnlinked).catch(
+                () => dbUnlinked
+              )
+            : dbUnlinked;
+      }
+    }
+
+    try {
+      const smsStore = useSmsStore.getState();
+      if (pendingForPrompt.length > 0 || smsStore.pendingTransactions?.length > 0) {
+        smsStore.setPendingTransactions(pendingForPrompt);
+      }
+      if (openPrompt && pendingForPrompt.length > 0) {
+        smsStore.openTransactionPrompt();
+      }
+    } catch {
+      // Ignore when store is unavailable in isolated unit tests
+    }
+  }
+
   private static async processNotificationInternal(
     notification: RawNotificationPayload,
     options: {
       parseTransactions?: boolean;
       parseBills?: boolean;
+      deferPromptSync?: boolean;
     } = {}
   ): Promise<NotificationParseResult> {
-    const { parseTransactions = true, parseBills = true } = options;
+    const { parseTransactions = true, parseBills = true, deferPromptSync = false } = options;
 
     const body = buildNotificationBody(notification);
     if (!body) {
@@ -341,19 +374,8 @@ export class NotificationParsingService {
           await SmsDao.saveParsedTransactionsBatch([tx]);
 
           if (!tx.isDuplicate) {
-            let pendingForPrompt = [tx];
-            if (typeof SmsDao.getUnlinkedParsedTransactions === 'function') {
-              const dbUnlinked = await SmsDao.getUnlinkedParsedTransactions().catch(() => []);
-              if (dbUnlinked.length > 0) {
-                pendingForPrompt = dbUnlinked;
-              }
-            }
-            try {
-              const smsStore = useSmsStore.getState();
-              smsStore.setPendingTransactions(pendingForPrompt);
-              smsStore.openTransactionPrompt();
-            } catch {
-              // Ignore when store is unavailable in isolated unit tests
+            if (!deferPromptSync) {
+              await this.syncPromptQueue(tx, true);
             }
             DeviceEventEmitter.emit('transactionParsed', tx);
             DeviceEventEmitter.emit('notificationsUpdated');
@@ -361,15 +383,8 @@ export class NotificationParsingService {
             const enriched = await NotificationLedgerService.enrichDuplicateTransaction(tx);
             if (enriched) {
               invalidateLedgerQueries();
-              if (typeof SmsDao.getUnlinkedParsedTransactions === 'function') {
-                const dbUnlinked = await SmsDao.getUnlinkedParsedTransactions().catch(() => []);
-                if (dbUnlinked.length > 0) {
-                  try {
-                    useSmsStore.getState().setPendingTransactions(dbUnlinked);
-                  } catch {
-                    // Ignore when store is unavailable in isolated unit tests
-                  }
-                }
+              if (!deferPromptSync) {
+                await this.syncPromptQueue(undefined, false);
               }
             }
           }

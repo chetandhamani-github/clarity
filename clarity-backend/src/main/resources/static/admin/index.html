@@ -104,9 +104,9 @@
       <!-- KPI Grid -->
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800">
-          <span class="text-xs font-medium text-slate-400 uppercase tracking-wider">Total Registered Devices</span>
+          <span class="text-xs font-medium text-slate-400 uppercase tracking-wider">Unique Devices</span>
           <div class="text-3xl font-extrabold text-white mt-2" id="kpi-devices">-</div>
-          <span class="text-xs text-slate-500 mt-1 block">All-time installations</span>
+          <span class="text-xs text-slate-500 mt-1 block" id="kpi-devices-sub">Deduplicated by device identity</span>
         </div>
 
         <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800">
@@ -239,7 +239,9 @@
           <thead class="bg-slate-950/70 border-b border-slate-800 text-slate-400 uppercase tracking-wider">
             <tr>
               <th class="py-3 px-4">Device / Model</th>
+              <th class="py-3 px-4">Identity</th>
               <th class="py-3 px-4">Platform</th>
+              <th class="py-3 px-4">Installs</th>
               <th class="py-3 px-4">App Version</th>
               <th class="py-3 px-4">Last Seen</th>
               <th class="py-3 px-4">Status</th>
@@ -247,7 +249,7 @@
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-800" id="devicesTableBody">
-            <tr><td colspan="6" class="p-6 text-center text-slate-500">Loading devices...</td></tr>
+            <tr><td colspan="8" class="p-6 text-center text-slate-500">Loading devices...</td></tr>
           </tbody>
         </table>
       </div>
@@ -412,11 +414,24 @@
       else if (currentTab === 'devices') loadDevices();
     }
 
+    function escapeHtml(value) {
+      if (value === null || value === undefined) return '';
+      return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
     // 1. OVERVIEW
     async function loadOverview() {
       try {
         const stats = await apiFetch('/stats');
         document.getElementById('kpi-devices').textContent = stats.totalDevices.toLocaleString();
+        const uniqueUsers = (stats.uniqueUsers ?? stats.totalDevices).toLocaleString();
+        const totalInstalls = (stats.totalInstallations ?? stats.totalDevices).toLocaleString();
+        document.getElementById('kpi-devices-sub').textContent = `${uniqueUsers} unique users · ${totalInstalls} installs`;
         document.getElementById('kpi-active-7d').textContent = stats.activeDevicesLast7Days.toLocaleString();
         document.getElementById('kpi-min-version').textContent = stats.minAppVersion;
         document.getElementById('kpi-flags').textContent = stats.totalFeatureFlags;
@@ -612,7 +627,7 @@
     function renderDevices(devices) {
       const tbody = document.getElementById('devicesTableBody');
       if (devices.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="6" class="p-6 text-center text-slate-500">No registered devices found</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="8" class="p-6 text-center text-slate-500">No registered devices found</td></tr>';
         return;
       }
 
@@ -621,25 +636,47 @@
         if (d.status === 'BLOCKED') statusBadge = 'bg-rose-500/10 text-rose-400 border-rose-500/20';
         else if (d.status === 'SUSPENDED') statusBadge = 'bg-amber-500/10 text-amber-400 border-amber-500/20';
 
+        const installs = d.installCount || 1;
+        let identityBadge = '<span class="px-2 py-0.5 rounded text-[10px] bg-slate-800 text-slate-400">Install Only</span>';
+        let identityDetail = '';
+        if (d.userId) {
+          identityBadge = '<span class="px-2 py-0.5 rounded text-[10px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Signed-in</span>';
+          identityDetail = `User: ${escapeHtml(String(d.userId).slice(0, 8))}…`;
+        } else if (d.deviceKey) {
+          identityBadge = '<span class="px-2 py-0.5 rounded text-[10px] bg-brand-500/10 text-brand-400 border border-brand-500/20">Device Key</span>';
+          identityDetail = `Key: ${escapeHtml(String(d.deviceKey).slice(0, 10))}…`;
+        }
+
+        const safeInstallId = escapeHtml(d.installationId);
+        const safeModel = escapeHtml(d.deviceModel || d.deviceName || 'Unknown Device');
+        const safePlatform = escapeHtml(d.platform || 'N/A');
+        const safeVersion = escapeHtml(d.appVersion || '1.0.0');
+        const safeStatus = escapeHtml(d.status);
+
         return `
           <tr class="hover:bg-slate-800/30">
             <td class="py-3.5 px-4">
-              <span class="font-medium text-white block">${d.deviceName || 'Unknown Device'}</span>
-              <span class="text-[10px] text-slate-500 font-mono">${d.installationId}</span>
+              <span class="font-medium text-white block">${safeModel}</span>
+              <span class="text-[10px] text-slate-500 font-mono">${safeInstallId}</span>
+            </td>
+            <td class="py-3.5 px-4">
+              ${identityBadge}
+              ${identityDetail ? `<span class="text-[10px] text-slate-500 font-mono block mt-1">${identityDetail}</span>` : ''}
             </td>
             <td class="py-3.5 px-4 capitalize">
-              <span class="px-2 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300 font-mono">${d.platform || 'N/A'}</span>
+              <span class="px-2 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300 font-mono">${safePlatform}</span>
             </td>
-            <td class="py-3.5 px-4 font-mono">${d.appVersion || '1.0.0'}</td>
+            <td class="py-3.5 px-4 font-mono text-slate-300">${installs}</td>
+            <td class="py-3.5 px-4 font-mono">${safeVersion}</td>
             <td class="py-3.5 px-4 text-slate-400">${new Date(d.lastSeen).toLocaleString()}</td>
             <td class="py-3.5 px-4">
-              <span class="px-2 py-0.5 rounded text-[10px] font-bold border ${statusBadge}">${d.status}</span>
+              <span class="px-2 py-0.5 rounded text-[10px] font-bold border ${statusBadge}">${safeStatus}</span>
             </td>
             <td class="py-3.5 px-4 text-right">
               ${d.status === 'ACTIVE' ? `
-                <button onclick="setDeviceStatus('${d.installationId}', 'BLOCKED')" class="px-2.5 py-1 text-[11px] rounded bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30">Block</button>
+                <button onclick="setDeviceStatus('${safeInstallId}', 'BLOCKED')" class="px-2.5 py-1 text-[11px] rounded bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30">Block</button>
               ` : `
-                <button onclick="setDeviceStatus('${d.installationId}', 'ACTIVE')" class="px-2.5 py-1 text-[11px] rounded bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">Activate</button>
+                <button onclick="setDeviceStatus('${safeInstallId}', 'ACTIVE')" class="px-2.5 py-1 text-[11px] rounded bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">Activate</button>
               `}
             </td>
           </tr>
@@ -655,8 +692,12 @@
       }
       const filtered = allDevices.filter(d =>
         (d.deviceName && d.deviceName.toLowerCase().includes(q)) ||
+        (d.deviceModel && d.deviceModel.toLowerCase().includes(q)) ||
         (d.platform && d.platform.toLowerCase().includes(q)) ||
-        (d.installationId && d.installationId.toLowerCase().includes(q))
+        (d.installationId && d.installationId.toLowerCase().includes(q)) ||
+        (d.deviceKey && d.deviceKey.toLowerCase().includes(q)) ||
+        (d.anonymousUserId && d.anonymousUserId.toLowerCase().includes(q)) ||
+        (d.userId && String(d.userId).toLowerCase().includes(q))
       );
       renderDevices(filtered);
     }

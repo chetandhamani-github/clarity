@@ -110,20 +110,60 @@ export function usePaginatedTransactions(
   };
 }
 
+async function invalidateAfterTransactionMutation(
+  queryClient: ReturnType<typeof useQueryClient>,
+  backupTag: string,
+  options: {
+    includeAccounts?: boolean;
+    includeCategoryAndBudget?: boolean;
+    includeGoals?: boolean;
+    includeRecurring?: boolean;
+    includeSafeToSpend?: boolean;
+  } = {}
+): Promise<void> {
+  const {
+    includeAccounts = true,
+    includeCategoryAndBudget = true,
+    includeGoals = false,
+    includeRecurring = false,
+    includeSafeToSpend = false,
+  } = options;
+
+  const invalidations: Promise<void>[] = [
+    queryClient.invalidateQueries({ queryKey: ['transactions'] }),
+  ];
+  if (includeAccounts) {
+    invalidations.push(queryClient.invalidateQueries({ queryKey: ['accounts'] }));
+    invalidations.push(queryClient.invalidateQueries({ queryKey: ['reconciliation'] }));
+  }
+  if (includeRecurring) {
+    invalidations.push(queryClient.invalidateQueries({ queryKey: ['transactions', 'recurring'] }));
+  }
+  if (includeCategoryAndBudget) {
+    invalidations.push(queryClient.invalidateQueries({ queryKey: ['categorySpending'] }));
+    invalidations.push(queryClient.invalidateQueries({ queryKey: ['budgetPlan'] }));
+  }
+  if (includeGoals) {
+    invalidations.push(queryClient.invalidateQueries({ queryKey: ['goals'] }));
+  }
+  if (includeSafeToSpend) {
+    invalidations.push(queryClient.invalidateQueries({ queryKey: ['safeToSpend'] }));
+  }
+
+  await Promise.all(invalidations);
+  invalidateAnalyticsAndHealthQueries(queryClient);
+  queueAutoBackup(backupTag);
+}
+
 export function useCreateTransaction() {
   const queryClient = useQueryClient();
 
   const mutation = useMutation({
     mutationFn: (data: Omit<Transaction, 'id'>) => insertTransaction(data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['transactions'] });
-      queryClient.invalidateQueries({ queryKey: ['accounts'] });
-      queryClient.invalidateQueries({ queryKey: ['categorySpending'] });
-      queryClient.invalidateQueries({ queryKey: ['budgetPlan'] });
-      queryClient.invalidateQueries({ queryKey: ['goals'] });
-      invalidateAnalyticsAndHealthQueries(queryClient);
-      queueAutoBackup('create-transaction');
-    },
+    onSuccess: () =>
+      invalidateAfterTransactionMutation(queryClient, 'create-transaction', {
+        includeGoals: true,
+      }),
   });
 
   return {
@@ -144,15 +184,10 @@ export function useUpdateTransaction() {
   const mutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: Partial<Omit<Transaction, 'id'>> }) =>
       updateTransactionDao(id, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['transactions'] });
-      queryClient.invalidateQueries({ queryKey: ['accounts'] });
-      queryClient.invalidateQueries({ queryKey: ['categorySpending'] });
-      queryClient.invalidateQueries({ queryKey: ['budgetPlan'] });
-      queryClient.invalidateQueries({ queryKey: ['goals'] });
-      invalidateAnalyticsAndHealthQueries(queryClient);
-      queueAutoBackup('update-transaction');
-    },
+    onSuccess: () =>
+      invalidateAfterTransactionMutation(queryClient, 'update-transaction', {
+        includeGoals: true,
+      }),
   });
 
   return {
@@ -182,20 +217,15 @@ export function useDeleteTransaction() {
 
   const mutation = useMutation({
     mutationFn: (id: string) => deleteTransactionDao(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['transactions'] });
-      queryClient.invalidateQueries({ queryKey: ['accounts'] });
-      queryClient.invalidateQueries({ queryKey: ['categorySpending'] });
-      queryClient.invalidateQueries({ queryKey: ['budgetPlan'] });
-      queryClient.invalidateQueries({ queryKey: ['goals'] });
-      invalidateAnalyticsAndHealthQueries(queryClient);
-      queueAutoBackup('delete-transaction');
-    },
+    onSuccess: () =>
+      invalidateAfterTransactionMutation(queryClient, 'delete-transaction', {
+        includeGoals: true,
+      }),
   });
 
   return {
-    mutate: (id: string, options?: { onSuccess?: () => void }) => {
-      mutation.mutate(id, { onSuccess: options?.onSuccess });
+    mutate: (id: string, options?: { onSuccess?: () => void; onError?: (error: Error) => void }) => {
+      mutation.mutate(id, { onSuccess: options?.onSuccess, onError: options?.onError });
     },
     isPending: mutation.isPending,
   };
@@ -206,15 +236,10 @@ export function useBulkDeleteTransactions() {
 
   const mutation = useMutation({
     mutationFn: (ids: string[]) => bulkDeleteTransactions(ids),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['transactions'] });
-      queryClient.invalidateQueries({ queryKey: ['accounts'] });
-      queryClient.invalidateQueries({ queryKey: ['categorySpending'] });
-      queryClient.invalidateQueries({ queryKey: ['budgetPlan'] });
-      queryClient.invalidateQueries({ queryKey: ['goals'] });
-      invalidateAnalyticsAndHealthQueries(queryClient);
-      queueAutoBackup('bulk-delete-transactions');
-    },
+    onSuccess: () =>
+      invalidateAfterTransactionMutation(queryClient, 'bulk-delete-transactions', {
+        includeGoals: true,
+      }),
   });
 
   return {
@@ -237,13 +262,10 @@ export function useBulkUpdateCategory() {
   const mutation = useMutation({
     mutationFn: ({ ids, category }: { ids: string[]; category: string }) =>
       bulkUpdateCategory(ids, category),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['transactions'] });
-      queryClient.invalidateQueries({ queryKey: ['categorySpending'] });
-      queryClient.invalidateQueries({ queryKey: ['budgetPlan'] });
-      invalidateAnalyticsAndHealthQueries(queryClient);
-      queueAutoBackup('bulk-update-category');
-    },
+    onSuccess: () =>
+      invalidateAfterTransactionMutation(queryClient, 'bulk-update-category', {
+        includeAccounts: false,
+      }),
   });
 
   return {
@@ -266,12 +288,10 @@ export function useBulkUpdateAccount() {
   const mutation = useMutation({
     mutationFn: ({ ids, accountId }: { ids: string[]; accountId: string }) =>
       bulkUpdateAccount(ids, accountId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['transactions'] });
-      queryClient.invalidateQueries({ queryKey: ['accounts'] });
-      invalidateAnalyticsAndHealthQueries(queryClient);
-      queueAutoBackup('bulk-update-account');
-    },
+    onSuccess: () =>
+      invalidateAfterTransactionMutation(queryClient, 'bulk-update-account', {
+        includeCategoryAndBudget: false,
+      }),
   });
 
   return {
@@ -385,22 +405,24 @@ export function useAllRecurringTransactions(enabled = true) {
 
 export function useCreateRecurringTransaction() {
   const queryClient = useQueryClient();
+  type CreateRecurringInput = Parameters<typeof createRecurringTransaction>[0];
 
   const mutation = useMutation({
-    mutationFn: (data: any) => createRecurringTransaction(data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['transactions'] });
-      queryClient.invalidateQueries({ queryKey: ['transactions', 'recurring'] });
-      queryClient.invalidateQueries({ queryKey: ['accounts'] });
-      queryClient.invalidateQueries({ queryKey: ['safeToSpend'] });
-      invalidateAnalyticsAndHealthQueries(queryClient);
-      queueAutoBackup('recurring-create');
-    },
+    mutationFn: (data: CreateRecurringInput) => createRecurringTransaction(data),
+    onSuccess: () =>
+      invalidateAfterTransactionMutation(queryClient, 'recurring-create', {
+        includeCategoryAndBudget: false,
+        includeRecurring: true,
+        includeSafeToSpend: true,
+      }),
   });
 
   return {
-    mutate: (data: any, options?: { onSuccess?: () => void }) => {
-      mutation.mutate(data, { onSuccess: options?.onSuccess });
+    mutate: (
+      data: CreateRecurringInput,
+      options?: { onSuccess?: () => void; onError?: (error: Error) => void }
+    ) => {
+      mutation.mutate(data, { onSuccess: options?.onSuccess, onError: options?.onError });
     },
     isPending: mutation.isPending,
   };
@@ -411,13 +433,13 @@ export function useDeleteRecurringTransaction() {
 
   const mutation = useMutation({
     mutationFn: (id: string) => deleteRecurringTransaction(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['transactions'] });
-      queryClient.invalidateQueries({ queryKey: ['transactions', 'recurring'] });
-      queryClient.invalidateQueries({ queryKey: ['safeToSpend'] });
-      invalidateAnalyticsAndHealthQueries(queryClient);
-      queueAutoBackup('recurring-delete');
-    },
+    onSuccess: () =>
+      invalidateAfterTransactionMutation(queryClient, 'recurring-delete', {
+        includeAccounts: false,
+        includeCategoryAndBudget: false,
+        includeRecurring: true,
+        includeSafeToSpend: true,
+      }),
   });
 
   return {
@@ -434,13 +456,13 @@ export function useToggleRecurringTransaction() {
   const mutation = useMutation({
     mutationFn: ({ id, isActive }: { id: string; isActive: boolean }) =>
       toggleRecurringTransactionActive(id, isActive),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['transactions'] });
-      queryClient.invalidateQueries({ queryKey: ['transactions', 'recurring'] });
-      queryClient.invalidateQueries({ queryKey: ['safeToSpend'] });
-      invalidateAnalyticsAndHealthQueries(queryClient);
-      queueAutoBackup('recurring-toggle');
-    },
+    onSuccess: () =>
+      invalidateAfterTransactionMutation(queryClient, 'recurring-toggle', {
+        includeAccounts: false,
+        includeCategoryAndBudget: false,
+        includeRecurring: true,
+        includeSafeToSpend: true,
+      }),
   });
 
   return {

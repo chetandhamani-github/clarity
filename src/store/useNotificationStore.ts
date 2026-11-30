@@ -1,13 +1,14 @@
-import { create } from 'zustand';
 import { mmkv } from '@/lib/storage';
 import { NativeNotificationListenerAdapter } from '@/modules/notifications/adapters/nativeNotificationListenerAdapter';
-import { NotificationParsingService } from '@/modules/notifications/services/notificationParsingService';
 import { DEFAULT_TARGET_APPS } from '@/modules/notifications/constants';
 import type { ExtractedBill } from '@/modules/notifications/services/notificationBillExtractor';
+import { NotificationParsingService } from '@/modules/notifications/services/notificationParsingService';
 import type {
-  NotificationPermissionStatus,
-  NotificationListenerHealth,
+    NotificationListenerHealth,
+    NotificationPermissionStatus,
 } from '@/modules/notifications/types';
+import { useSmsStore } from '@/store/useSmsStore';
+import { create } from 'zustand';
 
 const KEY_ENABLED = 'clarity_notif_tracking_enabled';
 const KEY_PARSE_TX = 'clarity_notif_parse_transactions';
@@ -259,6 +260,7 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
           const result = await NotificationParsingService.processNotification(notif, {
             parseTransactions,
             parseBills,
+            deferPromptSync: true,
           });
           if (
             notif.id &&
@@ -285,20 +287,10 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
       }
 
       try {
-        const [{ useSmsStore }, { SmsDao }] = await Promise.all([
-          import('@/store/useSmsStore'),
-          import('@/modules/sms/storage/smsDao'),
-        ]);
         await useSmsStore.getState().refreshReviewQueueCount().catch(() => {});
-        if (typeof SmsDao.getUnlinkedParsedTransactions === 'function') {
-          const unlinked = await SmsDao.getUnlinkedParsedTransactions();
-          if (unlinked.length > 0 || useSmsStore.getState().pendingTransactions.length > 0) {
-            useSmsStore.getState().setPendingTransactions(unlinked);
-            if (hasNewTransaction && unlinked.length > 0) {
-              useSmsStore.getState().openTransactionPrompt();
-            }
-          }
-        }
+        await useSmsStore
+          .getState()
+          .syncPendingTransactions({ openPrompt: hasNewTransaction });
       } catch {
         // Ignore store sync failure in isolated tests
       }

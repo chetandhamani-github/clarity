@@ -1,4 +1,6 @@
+import { DeviceEventEmitter } from 'react-native';
 import { BillsRepository } from '@/modules/bills/database/bills.repository';
+import { DuplicateDetectionEngine } from '@/modules/sms/duplicate/duplicateDetectionEngine';
 import { BillSettlementEngine } from '@/modules/sms/services/billSettlementEngine';
 import { SmsDao } from '@/modules/sms/storage/smsDao';
 import type { ParsedTransaction } from '@/modules/sms/types';
@@ -9,7 +11,12 @@ import {
   updateAccount,
   updateAccountBalance,
 } from '@/services/database/account-dao';
-import { isTransactionAfterSnapshot } from '@/services/database/reconciliation-service';
+import {
+  computeLedgerDeltaSinceSnapshot,
+  getSnapshotCandidateStartYmd,
+  LINKED_SMS_BALANCE_SNAPSHOT_SQL,
+  type SnapshotLedgerTransactionRow,
+} from '@/services/database/reconciliation-service';
 import {
   findManualMatch,
   insertTransaction,
@@ -141,6 +148,14 @@ function isEligibleAccountType(accountType: AccountType, targetCategory: 'saving
 
 function pickPreferredAccount(candidates: Account[]): Account | undefined {
   return candidates.find((a) => a.isPrimary) || candidates[0];
+}
+
+function isWeakMerchantLabel(tx: Pick<ParsedTransaction, 'merchant' | 'category'>): boolean {
+  const merchant = (tx.merchant || '').trim();
+  if (!merchant || !hasMeaningfulMerchant(tx)) return true;
+  if (merchant.includes('@')) return true;
+  if (/^\+?\d[\d\s-]{7,}$/.test(merchant)) return true;
+  return false;
 }
 
 /**
@@ -319,11 +334,13 @@ export class NotificationLedgerService {
     parsedTransactions: ParsedTransaction[],
     options: ImportNotificationsOptions = {}
   ): Promise<void> {
-    const { linkedCount, failedCount } = await this.syncToClarityTransactions(
+    const { linkedCount, failedCount, snapshotAccountIds } = await this.syncToClarityTransactions(
       parsedTransactions,
       options
     );
-    await this.reconcileAvailableBalances();
+    if (snapshotAccountIds.size > 0) {
+      await this.reconcileAvailableBalances(Array.from(snapshotAccountIds));
+    }
     await BillsRepository.deduplicateExistingBills().catch(() => {});
     if (parsedTransactions.length > 0 && linkedCount === 0 && failedCount > 0) {
       throw new Error('Failed to import transactions into ledger');
@@ -425,15 +442,33 @@ export class NotificationLedgerService {
     return { account: created, updatedAccounts: nextAccounts };
   }
 
+  private static isReconciledBankAccountType(accountType: AccountType): boolean {
+    return (
+      accountType !== 'borrowed' &&
+      accountType !== 'loan' &&
+      accountType !== 'credit' &&
+      accountType !== 'lent'
+    );
+  }
+
+  private static emitTransactionsUpdated(): void {
+    try {
+      DeviceEventEmitter?.emit?.('transactionsUpdated');
+    } catch {
+      // Ignore when react-native emitter is unavailable in isolated unit tests
+    }
+  }
+
   private static async syncToClarityTransactions(
     parsedTransactions: ParsedTransaction[],
     options: ImportNotificationsOptions = {}
-  ): Promise<{ linkedCount: number; failedCount: number }> {
+  ): Promise<{ linkedCount: number; failedCount: number; snapshotAccountIds: Set<string> }> {
+    const snapshotAccountIds = new Set<string>();
     const validTransactions = parsedTransactions.filter(
       (transaction) => !transaction.isDuplicate && !transaction.transactionId
     );
     if (validTransactions.length === 0) {
-      return { linkedCount: 0, failedCount: 0 };
+      return { linkedCount: 0, failedCount: 0, snapshotAccountIds };
     }
 
     const database = getDatabase();
@@ -446,6 +481,13 @@ export class NotificationLedgerService {
 
     for (const transaction of sortedTransactions) {
       try {
+        if (typeof SmsDao.getParsedTransactionById === 'function') {
+          const fresh = await SmsDao.getParsedTransactionById(transaction.id).catch(() => null);
+          if (fresh && (fresh.transactionId || fresh.isDuplicate)) {
+            continue;
+          }
+        }
+
         const overrideAccountId = options.accountOverrides?.[transaction.id];
         const resolved = await this.ensureResolvedAccount(transaction, accounts, overrideAccountId);
         const matchedAccount = resolved.account;
@@ -454,12 +496,19 @@ export class NotificationLedgerService {
         const bankLabel =
           transaction.bank && transaction.bank !== 'Other Bank' ? transaction.bank : 'Bank / UPI';
 
-        if (
-          matchedAccount.type !== 'credit' &&
+        const hasBalanceSnapshot =
+          this.isReconciledBankAccountType(matchedAccount.type) &&
           transaction.availableBalance !== undefined &&
-          transaction.availableBalance !== null
-        ) {
+          transaction.availableBalance !== null;
+
+        if (hasBalanceSnapshot && transaction.availableBalance !== undefined) {
           await updateAccountBalance(matchedAccount.id, transaction.availableBalance);
+          accounts = accounts.map((acc) =>
+            acc.id === matchedAccount.id
+              ? { ...acc, balance: transaction.availableBalance! }
+              : acc
+          );
+          snapshotAccountIds.add(matchedAccount.id);
           evaluateAccountBalanceAlerts({
             id: matchedAccount.id,
             name: matchedAccount.name,
@@ -522,11 +571,6 @@ export class NotificationLedgerService {
             }
           }
 
-          const hasBalanceSnapshot =
-            matchedAccount.type !== 'credit' &&
-            transaction.availableBalance !== undefined &&
-            transaction.availableBalance !== null;
-
           const createdTransaction = await insertTransaction(
             {
               accountId: matchedAccount.id,
@@ -544,6 +588,15 @@ export class NotificationLedgerService {
             },
             { updateAccountBalance: !hasBalanceSnapshot }
           );
+
+          if (!hasBalanceSnapshot) {
+            const delta = txType === 'income' ? transaction.amount : -transaction.amount;
+            accounts = accounts.map((acc) =>
+              acc.id === matchedAccount.id
+                ? { ...acc, balance: Math.round((acc.balance + delta) * 100) / 100 }
+                : acc
+            );
+          }
 
           await SmsDao.linkClarityTransaction(transaction.id, createdTransaction.id);
           transaction.transactionId = createdTransaction.id;
@@ -591,25 +644,26 @@ export class NotificationLedgerService {
       }
     }
 
-    return { linkedCount, failedCount };
+    return { linkedCount, failedCount, snapshotAccountIds };
   }
 
   /**
    * Reconcile account balances using each account's latest verified balance snapshot
    * plus any subsequent transactions. Never pulls balance snapshots from a different bank.
    */
-  public static async reconcileAvailableBalances(): Promise<void> {
+  public static async reconcileAvailableBalances(targetAccountIds?: string[]): Promise<void> {
     try {
       const database = getDatabase();
       const accounts = await getAllAccounts();
+      const targetSet =
+        targetAccountIds && targetAccountIds.length > 0 ? new Set(targetAccountIds) : null;
+      let updatedAnyAccount = false;
 
       for (const account of accounts) {
-        if (
-          account.type === 'borrowed' ||
-          account.type === 'loan' ||
-          account.type === 'credit' ||
-          account.type === 'lent'
-        ) {
+        if (targetSet && !targetSet.has(account.id)) {
+          continue;
+        }
+        if (!this.isReconciledBankAccountType(account.type)) {
           continue;
         }
 
@@ -617,17 +671,7 @@ export class NotificationLedgerService {
           available_balance: number | null;
           transaction_date: string | null;
           transaction_id: string | null;
-        }>(
-          `SELECT p.available_balance, p.transaction_date, p.transaction_id
-           FROM parsed_transactions p
-           JOIN transactions t ON p.transaction_id = t.id
-           WHERE t.account_id = ?
-             AND p.available_balance IS NOT NULL
-             AND (p.duplicate_of IS NULL OR p.duplicate_of != 'USER_DELETED')
-           ORDER BY p.transaction_date DESC, p.created_at DESC
-           LIMIT 1`,
-          [account.id]
-        );
+        }>(LINKED_SMS_BALANCE_SNAPSHOT_SQL, [account.id, account.id]);
 
         const accountMask = normalizeNotificationMask(account.lastFour);
         if (!latestBalance && accountMask) {
@@ -672,17 +716,9 @@ export class NotificationLedgerService {
         ) {
           let reconciledBalance = latestBalance.available_balance;
           if (latestBalance.transaction_date) {
-            const snapshotYmd = latestBalance.transaction_date.slice(0, 10);
+            const candidateStartYmd = getSnapshotCandidateStartYmd(latestBalance.transaction_date);
             const candidateTxs =
-              (await database.getAllAsync<{
-                id: string;
-                amount: number;
-                type: string;
-                account_id: string;
-                to_account_id?: string | null;
-                date?: string | null;
-                created_at?: string | null;
-              }>(
+              (await database.getAllAsync<SnapshotLedgerTransactionRow>(
                 `SELECT id, amount, type, account_id, to_account_id, date, created_at
                  FROM transactions
                  WHERE (account_id = ? OR to_account_id = ?)
@@ -691,42 +727,36 @@ export class NotificationLedgerService {
                 [
                   account.id,
                   account.id,
-                  snapshotYmd,
+                  candidateStartYmd,
                   latestBalance.transaction_id ?? null,
                   latestBalance.transaction_id ?? null,
                 ]
               )) ?? [];
 
-            const subsequentTxs = candidateTxs.filter((tx) =>
-              isTransactionAfterSnapshot(tx.date, tx.created_at, latestBalance.transaction_date)
+            const deltaSinceSnapshot = computeLedgerDeltaSinceSnapshot(
+              account.id,
+              candidateTxs,
+              latestBalance.transaction_date
             );
-
-            let deltaSinceSnapshot = 0;
-            for (const tx of subsequentTxs) {
-              if (tx.type === 'income') {
-                deltaSinceSnapshot += tx.amount;
-              } else if (tx.type === 'expense') {
-                deltaSinceSnapshot -= tx.amount;
-              } else if (tx.type === 'transfer') {
-                if (tx.account_id === account.id) {
-                  deltaSinceSnapshot -= tx.amount;
-                } else if (tx.to_account_id === account.id) {
-                  deltaSinceSnapshot += tx.amount;
-                }
-              }
-            }
             reconciledBalance =
               Math.round((latestBalance.available_balance + deltaSinceSnapshot) * 100) / 100;
           }
 
-          await updateAccountBalance(account.id, reconciledBalance);
-          evaluateAccountBalanceAlerts({
-            id: account.id,
-            name: account.name,
-            type: account.type,
-            balance: reconciledBalance,
-          }).catch(() => {});
+          if (Math.abs((account.balance ?? 0) - reconciledBalance) >= 0.005) {
+            await updateAccountBalance(account.id, reconciledBalance);
+            updatedAnyAccount = true;
+            evaluateAccountBalanceAlerts({
+              id: account.id,
+              name: account.name,
+              type: account.type,
+              balance: reconciledBalance,
+            }).catch(() => {});
+          }
         }
+      }
+
+      if (updatedAnyAccount) {
+        this.emitTransactionsUpdated();
       }
     } catch {
       // Balance reconciliation error ignored
@@ -769,11 +799,16 @@ export class NotificationLedgerService {
       if (originalHasGenericMask && incomingHasMask) {
         updates.accountMask = duplicateTx.accountMask;
       }
-      if (
-        (!original.merchant || !hasMeaningfulMerchant(original)) &&
-        duplicateTx.merchant &&
-        hasMeaningfulMerchant(duplicateTx)
-      ) {
+      const incomingHasMeaningfulMerchant =
+        Boolean(duplicateTx.merchant) && hasMeaningfulMerchant(duplicateTx);
+      const canUpgradeEmptyMerchant =
+        (!original.merchant || !hasMeaningfulMerchant(original)) && incomingHasMeaningfulMerchant;
+      const canUpgradeWeakMerchant =
+        isWeakMerchantLabel(original) &&
+        incomingHasMeaningfulMerchant &&
+        !isWeakMerchantLabel(duplicateTx);
+
+      if (canUpgradeEmptyMerchant || canUpgradeWeakMerchant) {
         updates.merchant = duplicateTx.merchant.trim();
       }
       if (!original.referenceNumber && duplicateTx.referenceNumber) {
@@ -811,64 +846,93 @@ export class NotificationLedgerService {
         const database = getDatabase();
         const existingTx = await database.getFirstAsync<{
           account_id: string;
+          to_account_id?: string | null;
           amount: number;
           type: string;
-        }>('SELECT account_id, amount, type FROM transactions WHERE id = ?', [
+        }>('SELECT account_id, to_account_id, amount, type FROM transactions WHERE id = ?', [
           original.transactionId,
         ]);
 
-        if (existingTx && existingTx.account_id !== targetAccount.id) {
-          const previousAccount = accounts.find((a) => a.id === existingTx.account_id);
-          if (previousAccount) {
-            const revertDelta =
-              existingTx.type === 'income'
-                ? -existingTx.amount
+        const isCreditTransferLeg = existingTx?.type === 'transfer' && original.type === 'CREDIT';
+        const oldLegAccountId = isCreditTransferLeg
+          ? existingTx?.to_account_id
+          : existingTx?.account_id;
+        const otherLegAccountId = isCreditTransferLeg
+          ? existingTx?.account_id
+          : existingTx?.to_account_id;
+
+        if (
+          existingTx &&
+          oldLegAccountId &&
+          oldLegAccountId !== targetAccount.id &&
+          targetAccount.id !== otherLegAccountId
+        ) {
+          const legDelta =
+            existingTx.type === 'transfer'
+              ? isCreditTransferLeg
+                ? existingTx.amount
+                : -existingTx.amount
+              : existingTx.type === 'income'
+                ? existingTx.amount
                 : existingTx.type === 'expense'
-                  ? existingTx.amount
+                  ? -existingTx.amount
                   : 0;
-            if (revertDelta !== 0) {
-              await updateAccountBalance(
-                previousAccount.id,
-                Math.round((previousAccount.balance + revertDelta) * 100) / 100
-              );
-            }
+
+          const previousAccount = accounts.find((a) => a.id === oldLegAccountId);
+          if (previousAccount && legDelta !== 0) {
+            await updateAccountBalance(
+              previousAccount.id,
+              Math.round((previousAccount.balance - legDelta) * 100) / 100
+            );
           }
 
           const hasSnapshotOnTarget =
-            targetAccount.type !== 'credit' &&
+            this.isReconciledBankAccountType(targetAccount.type) &&
             enriched.availableBalance !== undefined &&
             enriched.availableBalance !== null;
 
           if (hasSnapshotOnTarget && enriched.availableBalance !== undefined) {
             await updateAccountBalance(targetAccount.id, enriched.availableBalance);
-          } else {
-            const applyDelta =
-              existingTx.type === 'income'
-                ? existingTx.amount
-                : existingTx.type === 'expense'
-                  ? -existingTx.amount
-                  : 0;
-            if (applyDelta !== 0) {
-              await updateAccountBalance(
-                targetAccount.id,
-                Math.round((targetAccount.balance + applyDelta) * 100) / 100
-              );
-            }
+          } else if (legDelta !== 0) {
+            await updateAccountBalance(
+              targetAccount.id,
+              Math.round((targetAccount.balance + legDelta) * 100) / 100
+            );
           }
 
-          await database.runAsync('UPDATE transactions SET account_id = ? WHERE id = ?', [
-            targetAccount.id,
-            original.transactionId,
-          ]);
+          const updateSql = isCreditTransferLeg
+            ? 'UPDATE transactions SET to_account_id = ? WHERE id = ?'
+            : 'UPDATE transactions SET account_id = ? WHERE id = ?';
+          await database.runAsync(updateSql, [targetAccount.id, original.transactionId]);
         } else if (
-          targetAccount.type !== 'credit' &&
+          this.isReconciledBankAccountType(targetAccount.type) &&
           enriched.availableBalance !== undefined &&
           enriched.availableBalance !== null
         ) {
           await updateAccountBalance(targetAccount.id, enriched.availableBalance);
         }
       } else if (updates.availableBalance !== undefined) {
-        await this.reconcileAvailableBalances();
+        let scopedAccountIds: string[] | undefined;
+        if (original.transactionId) {
+          const database = getDatabase();
+          const linkedTx = await database.getFirstAsync<{
+            account_id: string;
+            to_account_id?: string | null;
+            type: string;
+          }>('SELECT account_id, to_account_id, type FROM transactions WHERE id = ?', [
+            original.transactionId,
+          ]);
+          if (linkedTx) {
+            const targetLegId =
+              linkedTx.type === 'transfer' && original.type === 'CREDIT'
+                ? linkedTx.to_account_id
+                : linkedTx.account_id;
+            if (targetLegId) {
+              scopedAccountIds = [targetLegId];
+            }
+          }
+        }
+        await this.reconcileAvailableBalances(scopedAccountIds);
       }
 
       if (updates.merchant && original.transactionId) {
@@ -1039,6 +1103,39 @@ export class NotificationLedgerService {
     } catch {
       // Transfer pairing must not interrupt ingestion
     }
+  }
+
+  /**
+   * Collapse any duplicate rows still present among unlinked parsed transactions,
+   * enriching surviving primary rows and marking redundant entries in SQLite.
+   */
+  public static async collapseUnlinkedDuplicates(
+    unlinked: ParsedTransaction[]
+  ): Promise<ParsedTransaction[]> {
+    if (unlinked.length <= 1) return unlinked;
+
+    const { primaries, duplicates } = DuplicateDetectionEngine.collapseDuplicates(unlinked);
+    if (duplicates.length === 0) return unlinked;
+
+    for (const { primaryId, duplicate } of duplicates) {
+      if (typeof SmsDao.markParsedTransactionAsDuplicate === 'function') {
+        await SmsDao.markParsedTransactionAsDuplicate(duplicate.id, primaryId).catch(() => {});
+      }
+      await this.enrichDuplicateTransaction({
+        ...duplicate,
+        isDuplicate: true,
+        duplicateOf: primaryId,
+      }).catch(() => false);
+    }
+
+    if (typeof SmsDao.getUnlinkedParsedTransactions === 'function') {
+      const refreshed = await SmsDao.getUnlinkedParsedTransactions().catch(() => null);
+      if (refreshed && refreshed.length > 0) {
+        return refreshed;
+      }
+    }
+
+    return primaries;
   }
 }
 

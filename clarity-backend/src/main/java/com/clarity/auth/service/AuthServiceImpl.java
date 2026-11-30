@@ -5,8 +5,11 @@ import com.clarity.auth.dto.GoogleAuthRequest;
 import com.clarity.auth.dto.UserDTO;
 import com.clarity.auth.entity.User;
 import com.clarity.auth.repository.UserRepository;
+import com.clarity.device.entity.Device;
+import com.clarity.device.repository.DeviceRepository;
 import com.clarity.exception.ApiException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -29,6 +32,7 @@ import java.util.stream.Collectors;
 public class AuthServiceImpl implements AuthService {
 
     private final UserRepository userRepository;
+    private final ObjectProvider<DeviceRepository> deviceRepositoryProvider;
     private final RestTemplate restTemplate;
     private final boolean allowUnverifiedFallback;
     private final Set<String> allowedGoogleClientIds;
@@ -36,9 +40,10 @@ public class AuthServiceImpl implements AuthService {
     @Autowired
     public AuthServiceImpl(
             UserRepository userRepository,
+            ObjectProvider<DeviceRepository> deviceRepositoryProvider,
             @Value("${clarity.auth.allow-unverified-fallback:false}") boolean allowUnverifiedFallback,
             @Value("${clarity.auth.google-client-id:}") String googleClientIds) {
-        this(userRepository, new RestTemplate(), allowUnverifiedFallback, googleClientIds);
+        this(userRepository, deviceRepositoryProvider, new RestTemplate(), allowUnverifiedFallback, googleClientIds);
     }
 
     public AuthServiceImpl(
@@ -46,7 +51,17 @@ public class AuthServiceImpl implements AuthService {
             RestTemplate restTemplate,
             boolean allowUnverifiedFallback,
             String googleClientIds) {
+        this(userRepository, null, restTemplate, allowUnverifiedFallback, googleClientIds);
+    }
+
+    public AuthServiceImpl(
+            UserRepository userRepository,
+            ObjectProvider<DeviceRepository> deviceRepositoryProvider,
+            RestTemplate restTemplate,
+            boolean allowUnverifiedFallback,
+            String googleClientIds) {
         this.userRepository = userRepository;
+        this.deviceRepositoryProvider = deviceRepositoryProvider;
         this.restTemplate = restTemplate;
         this.allowUnverifiedFallback = allowUnverifiedFallback;
         this.allowedGoogleClientIds = googleClientIds == null
@@ -60,6 +75,12 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public AuthResponse authenticateWithGoogle(GoogleAuthRequest request) {
+        return authenticateWithGoogle(request, null, null);
+    }
+
+    @Override
+    @Transactional
+    public AuthResponse authenticateWithGoogle(GoogleAuthRequest request, String installationId, String headerDeviceKey) {
         String email = null;
         String name = null;
         String avatarUrl = null;
@@ -142,6 +163,7 @@ public class AuthServiceImpl implements AuthService {
         }
 
         user = userRepository.save(user);
+        linkDeviceToUser(user.getId(), installationId, headerDeviceKey, request);
 
         log.info("User authenticated via Google: id={}, email={}", user.getId(), user.getEmail());
 
@@ -172,6 +194,53 @@ public class AuthServiceImpl implements AuthService {
         } catch (Exception e) {
             log.debug("Logout called with invalid or empty token: {}", e.getMessage());
         }
+    }
+
+    private void linkDeviceToUser(UUID userId, String installationId, String headerDeviceKey, GoogleAuthRequest request) {
+        if (deviceRepositoryProvider == null) {
+            return;
+        }
+        DeviceRepository deviceRepository = deviceRepositoryProvider.getIfAvailable();
+        if (deviceRepository == null) {
+            return;
+        }
+
+        String effectiveDeviceKey = trimToNull(request.getDeviceKey());
+        if (effectiveDeviceKey == null) {
+            effectiveDeviceKey = trimToNull(headerDeviceKey);
+        }
+        String effectiveInstallId = trimToNull(installationId);
+        String effectiveAnonId = trimToNull(request.getAnonymousUserId());
+
+        Optional<Device> deviceOpt = effectiveDeviceKey != null
+                ? deviceRepository.findByDeviceKey(effectiveDeviceKey)
+                : Optional.empty();
+        if (deviceOpt.isEmpty() && effectiveInstallId != null) {
+            deviceOpt = deviceRepository.findByInstallationId(effectiveInstallId);
+        }
+
+        deviceOpt.ifPresent(device -> {
+            device.setUserId(userId);
+            if (effectiveAnonId != null && device.getAnonymousUserId() == null) {
+                device.setAnonymousUserId(effectiveAnonId);
+            }
+            deviceRepository.save(device);
+        });
+
+        if (effectiveAnonId != null) {
+            for (Device related : deviceRepository.findByAnonymousUserId(effectiveAnonId)) {
+                if (related.getUserId() == null) {
+                    related.setUserId(userId);
+                    deviceRepository.save(related);
+                }
+            }
+        }
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) return null;
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private String extractToken(String authHeader) {

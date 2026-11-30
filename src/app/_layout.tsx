@@ -2,6 +2,7 @@ import { GoogleDrivePromptModal } from '@/components/modals/GoogleDrivePromptMod
 import { NotificationPermissionPromptModal } from '@/components/modals/NotificationPermissionPromptModal';
 import { SmsTransactionPromptModal } from '@/components/modals/SmsTransactionPromptModal';
 import { AlertProvider, AppLockModal, ErrorBoundary, Text, ToastProvider } from '@/components/ui';
+import { invalidateAnalyticsAndHealthQueries } from '@/hooks/use-financial-health';
 import { usePushNotifications } from '@/hooks/use-push-notifications';
 import '@/lib/navigation';
 import { queryClient } from '@/lib/query-client';
@@ -199,12 +200,10 @@ export default function RootLayout() {
           // Refresh review queue and surface any unlinked parsed transactions on app launch
           const { useSmsStore: smsStore } = await import('@/store/useSmsStore');
           await smsStore.getState().refreshReviewQueueCount().catch(() => {});
-          const { SmsDao } = await import('@/modules/sms/storage/smsDao');
-          const unlinked = await SmsDao.getUnlinkedParsedTransactions();
-          if (unlinked.length > 0) {
-            smsStore.getState().setPendingTransactions(unlinked);
-            smsStore.getState().openTransactionPrompt();
-          }
+          await smsStore
+            .getState()
+            .syncPendingTransactions({ openPrompt: true })
+            .catch(() => []);
         } catch {
           // Recurring processing error ignored
         }
@@ -274,6 +273,10 @@ export default function RootLayout() {
       queryClient.invalidateQueries({ queryKey: ['transactions'] });
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
       queryClient.invalidateQueries({ queryKey: ['categorySpending'] });
+      queryClient.invalidateQueries({ queryKey: ['reconciliation'] });
+      queryClient.invalidateQueries({ queryKey: ['safeToSpend'] });
+      queryClient.invalidateQueries({ queryKey: ['totals'] });
+      invalidateAnalyticsAndHealthQueries(queryClient);
     });
     return () => {
       subscription.remove();

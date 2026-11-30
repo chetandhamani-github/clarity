@@ -4,6 +4,8 @@ export type BackendDeviceStatus = 'ACTIVE' | 'BLOCKED' | 'SUSPENDED';
 
 export interface DeviceRegistrationPayload {
   installationId: string;
+  deviceKey?: string;
+  anonymousUserId?: string;
   platform: string;
   appVersion: string;
   buildNumber?: string;
@@ -14,6 +16,8 @@ export interface DeviceRegistrationPayload {
 export interface DeviceRegistrationResponse {
   success: boolean;
   deviceId?: string;
+  status?: BackendDeviceStatus;
+  installCount?: number;
 }
 
 export interface DeviceStatusResponse {
@@ -207,6 +211,8 @@ export interface GoogleAuthPayload {
   email?: string;
   name?: string;
   avatarUrl?: string;
+  deviceKey?: string;
+  anonymousUserId?: string;
 }
 
 export interface AuthResponse {

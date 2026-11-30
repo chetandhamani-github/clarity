@@ -102,4 +102,37 @@ class DeviceControllerTest {
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.status").value(404));
     }
+
+    @Test
+    @DisplayName("POST /api/v1/devices/register should return 400 when deviceKey format is invalid")
+    void shouldReturnBadRequestWhenDeviceKeyInvalid() throws Exception {
+        DeviceRegistrationRequest invalidRequest = DeviceRegistrationRequest.builder()
+                .installationId("inst-12345")
+                .deviceKey("bad")
+                .platform("android")
+                .build();
+
+        mockMvc.perform(post("/api/v1/devices/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(invalidRequest)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.errors.deviceKey").exists());
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/devices/{installationId}/status forwards X-Device-Key when provided")
+    void shouldForwardDeviceKeyOnStatusCheck() throws Exception {
+        DeviceStatusResponse response = DeviceStatusResponse.builder()
+                .status(DeviceStatus.BLOCKED)
+                .build();
+
+        when(deviceService.getDeviceStatus("new-inst-999", "device-key-abcdef1234567890"))
+                .thenReturn(response);
+
+        mockMvc.perform(get("/api/v1/devices/new-inst-999/status")
+                        .header("X-Device-Key", "device-key-abcdef1234567890"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("BLOCKED"));
+    }
 }

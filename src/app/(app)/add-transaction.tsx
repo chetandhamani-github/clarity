@@ -394,6 +394,7 @@ export default function AddTransactionScreen() {
   };
 
   const handleSave = () => {
+    if (isPending) return;
     Keyboard.dismiss();
     if (!accountId) {
       showToast('Please select an account', 'error');
@@ -487,6 +488,9 @@ export default function AddTransactionScreen() {
           showToast('Transaction updated successfully', 'success');
           router.back();
         },
+        onError: (err) => {
+          showToast(err instanceof Error ? err.message : 'Failed to update transaction', 'error');
+        },
       });
       return;
     }
@@ -508,6 +512,12 @@ export default function AddTransactionScreen() {
         onSuccess: () => {
           showToast(`Recurring schedule created (First on ${normalizedDate})`, 'success');
           router.back();
+        },
+        onError: (err) => {
+          showToast(
+            err instanceof Error ? err.message : 'Failed to create recurring schedule',
+            'error'
+          );
         },
       });
       return;
@@ -547,11 +557,23 @@ export default function AddTransactionScreen() {
               showToast(`Transaction added & scheduled ${recurringFreq}`, 'success');
               router.back();
             },
+            onError: (err) => {
+              showToast(
+                err instanceof Error
+                  ? err.message
+                  : 'Transaction saved, but failed to schedule recurring copy',
+                'error'
+              );
+              router.back();
+            },
           });
         } else {
           showToast('Transaction added successfully', 'success');
           router.back();
         }
+      },
+      onError: (err) => {
+        showToast(err instanceof Error ? err.message : 'Failed to add transaction', 'error');
       },
     });
   };

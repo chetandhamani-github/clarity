@@ -9,7 +9,11 @@ import {
   DeviceStatusResponse,
   DeviceStatusResult,
 } from './types';
-import { getInstallationId } from '@/utils/installationId';
+import {
+  getInstallationId,
+  getPersistentDeviceKey,
+  resolveAnonymousUserId,
+} from '@/utils/installationId';
 
 /**
  * Compares two semantic versions. Returns true if current < minRequired.
@@ -41,6 +45,10 @@ export async function registerDevice(
   maxRetries = 2
 ): Promise<DeviceRegistrationResponse | null> {
   const installationId = getInstallationId();
+  const [deviceKey, anonymousUserId] = await Promise.all([
+    getPersistentDeviceKey().catch(() => undefined),
+    resolveAnonymousUserId().catch(() => undefined),
+  ]);
   const appVersion = getCurrentAppVersion();
   const platform = Platform.OS;
   const deviceModel = Device.modelName ?? Device.deviceName ?? `${Platform.OS} Device`;
@@ -51,6 +59,8 @@ export async function registerDevice(
 
   const payload: DeviceRegistrationPayload = {
     installationId,
+    ...(deviceKey ? { deviceKey } : {}),
+    ...(anonymousUserId ? { anonymousUserId } : {}),
     platform,
     appVersion,
     buildNumber,
@@ -86,11 +96,15 @@ export async function registerDevice(
  */
 export async function checkDeviceStatus(customInstallationId?: string): Promise<DeviceStatusResult> {
   const installationId = customInstallationId ?? getInstallationId();
+  const deviceKey = await getPersistentDeviceKey().catch(() => undefined);
   const currentVersion = getCurrentAppVersion();
 
   try {
     const [deviceStatusRes, remoteConfig] = await Promise.all([
-      apiClient.get<DeviceStatusResponse>(`/api/v1/devices/${installationId}/status`),
+      apiClient.get<DeviceStatusResponse>(
+        `/api/v1/devices/${installationId}/status`,
+        deviceKey ? { headers: { 'X-Device-Key': deviceKey } } : undefined
+      ),
       fetchRemoteConfig(),
     ]);
 

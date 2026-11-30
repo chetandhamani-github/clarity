@@ -220,10 +220,14 @@ export class SmsDao {
     const db = getDatabase();
 
     if (refNumber && refNumber.trim().length > 3) {
-      // Check exact reference number first across the database
+      // Check exact reference number (case-insensitive) first across primary records
       const refMatches = await db.getAllAsync<ParsedTransactionRow>(
-        'SELECT * FROM parsed_transactions WHERE reference_number = ? LIMIT 5',
-        [refNumber.trim()]
+        `SELECT * FROM parsed_transactions
+         WHERE UPPER(TRIM(reference_number)) = ?
+           AND is_duplicate = 0
+         ORDER BY created_at ASC
+         LIMIT 5`,
+        [refNumber.trim().toUpperCase()]
       );
       if (refMatches.length > 0) {
         return refMatches.map(mapParsedRow);
@@ -244,8 +248,10 @@ export class SmsDao {
        WHERE amount = ?
          AND account_mask = ?
          AND type = ?
+         AND is_duplicate = 0
          AND LOWER(TRIM(merchant)) = ?
          AND transaction_date BETWEEN ? AND ?
+       ORDER BY created_at ASC
        LIMIT 10`,
       [amount, accountMask, type, normalizedMerchant, windowStart, windowEnd]
     );
@@ -533,6 +539,22 @@ export class SmsDao {
       clarityTxId,
       parsedTxId,
     ]);
+  }
+
+  /**
+   * Mark a parsed transaction as a duplicate of another primary parsed transaction.
+   */
+  public static async markParsedTransactionAsDuplicate(
+    id: string,
+    duplicateOfId: string
+  ): Promise<void> {
+    const db = getDatabase();
+    await db.runAsync(
+      `UPDATE parsed_transactions
+       SET is_duplicate = 1, duplicate_of = ?
+       WHERE id = ? AND transaction_id IS NULL`,
+      [duplicateOfId, id]
+    );
   }
 
   /**

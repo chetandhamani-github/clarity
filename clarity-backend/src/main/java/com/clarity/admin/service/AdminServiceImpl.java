@@ -63,6 +63,9 @@ public class AdminServiceImpl implements AdminService {
 
         return AdminStatsResponse.builder()
                 .totalDevices(deviceRepository.count())
+                .totalInstallations(deviceRepository.sumTotalInstallations())
+                .uniqueUsers(deviceRepository.countUniqueUsers())
+                .authenticatedDevices(deviceRepository.countByUserIdIsNotNull())
                 .activeDevicesLast7Days(deviceRepository.countByLastSeenAfter(sevenDaysAgo))
                 .maintenanceMode(config.isMaintenanceMode())
                 .minAppVersion(config.getMinVersion())

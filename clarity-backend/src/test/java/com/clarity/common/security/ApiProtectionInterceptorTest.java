@@ -156,5 +156,54 @@ class ApiProtectionInterceptorTest {
                 .extracting(e -> ((ApiException) e).getStatus())
                 .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
     }
+
+    @Test
+    @DisplayName("AI endpoint rejects BLOCKED device identified by X-Device-Key even with new installation ID")
+    void shouldRejectBlockedDeviceByDeviceKeyAfterReinstall() {
+        Device blocked = Device.builder()
+                .installationId("old-install-123")
+                .deviceKey("device-key-abcdef1234567890")
+                .status(DeviceStatus.BLOCKED)
+                .build();
+        when(deviceRepository.findByInstallationId("reinstalled-install-456")).thenReturn(Optional.empty());
+        when(deviceRepository.findByDeviceKey("device-key-abcdef1234567890")).thenReturn(Optional.of(blocked));
+
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/v1/ai/chat");
+        req.addHeader("X-Installation-Id", "reinstalled-install-456");
+        req.addHeader("X-Device-Key", "device-key-abcdef1234567890");
+        MockHttpServletResponse res = new MockHttpServletResponse();
+
+        assertThatThrownBy(() -> interceptor.preHandle(req, res, new Object()))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).getStatus())
+                .isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
+    @Test
+    @DisplayName("AI endpoint rate-limits by X-Device-Key even when installation ID rotates")
+    void shouldRateLimitByDeviceKeyAcrossRotatedInstallationIds() {
+        when(deviceRepository.findByInstallationId(org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(Optional.empty());
+        when(deviceRepository.findByDeviceKey("shared-device-key-123456"))
+                .thenReturn(Optional.empty());
+
+        for (int i = 0; i < 30; i++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/v1/ai/chat");
+            req.setRemoteAddr("198.51.100." + (10 + i));
+            req.addHeader("X-Installation-Id", "install-iter-" + i);
+            req.addHeader("X-Device-Key", "shared-device-key-123456");
+            assertThat(interceptor.preHandle(req, new MockHttpServletResponse(), new Object())).isTrue();
+        }
+
+        MockHttpServletRequest overLimitReq = new MockHttpServletRequest("POST", "/api/v1/ai/chat");
+        overLimitReq.setRemoteAddr("198.51.100.250");
+        overLimitReq.addHeader("X-Installation-Id", "install-iter-31");
+        overLimitReq.addHeader("X-Device-Key", "shared-device-key-123456");
+
+        assertThatThrownBy(() -> interceptor.preHandle(overLimitReq, new MockHttpServletResponse(), new Object()))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).getStatus())
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+    }
 }
 

@@ -6,7 +6,8 @@ Clarity Finance ("Clarity", "we", "our") is designed with a strict privacy-first
 
 ## 1. Data Collection & Local Storage
 - **Local On-Device Storage**: All accounts, transactions, budget plans, debts, and goals are stored locally on your device within the application's private SQLite database sandbox.
-- **No Third-Party Analytics / Tracking**: Clarity does not sell, rent, monetize, or track your personal or financial data.
+- **No Third-Party Analytics / Tracking**: Clarity does not sell, rent, monetize, or track your personal or financial data, and never uses advertising identifiers (AAID/IDFA) or cross-app tracking.
+- **App-Scoped Device Telemetry**: To deliver remote configuration, force-update checks, abuse/rate-limit protection, and accurate active-device counts without requiring sign-in, Clarity derives an app-scoped one-way salted SHA-256 hash (`deviceKey`) from the OS app-scoped identifier (`ANDROID_ID` on Android; a Keychain-stored random UUID on iOS) plus a random `installationId` and optional backup-linked `anonymousUserId`. Raw OS hardware identifiers are never transmitted or stored.
 - **No External Data Transmission**: Your transaction records, balances, and financial activities never leave your phone unless you explicitly choose to backup your data to your private Google Drive account.
 
 ## 2. Financial Notification Processing (Notification Access)

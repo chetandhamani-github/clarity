@@ -2,6 +2,7 @@ import { mmkv } from '@/lib/storage';
 import { decryptBackupPayload } from '@/services/cloud/backup-crypto';
 import { useAppStore } from '@/store/use-app-store';
 import { getLocalTodayYmd } from '@/utils/date';
+import { getAnonymousUserId, setAnonymousUserId } from '@/utils/installationId';
 import { getDatabase } from './index';
 
 export interface ClarityBackupPayload {
@@ -9,6 +10,7 @@ export interface ClarityBackupPayload {
   appName: string;
   exportedAt: string;
   checksum?: string;
+  anonymousUserId?: string;
   data: {
     accounts: any[];
     transactions: any[];
@@ -257,6 +259,7 @@ export async function generateDatabaseSnapshot(): Promise<ClarityBackupPayload> 
     appName: 'Clarity',
     exportedAt: new Date().toISOString(),
     checksum,
+    anonymousUserId: getAnonymousUserId(),
     data: dataPayload,
   };
 }
@@ -1194,6 +1197,14 @@ export async function restoreDatabaseFromSnapshot(payload: ClarityBackupPayload)
       }
     } catch {
       // Ignore MMKV error in testing
+    }
+    // 22. Restore anonymous user continuity across backup restores (if present)
+    if (typeof payload.anonymousUserId === 'string' && payload.anonymousUserId.trim().length > 0) {
+      try {
+        setAnonymousUserId(payload.anonymousUserId);
+      } catch {
+        // Ignore identity persistence error in testing
+      }
     }
   } catch (error) {
     await db.execAsync('ROLLBACK');

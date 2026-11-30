@@ -14,7 +14,7 @@ class ClarityNotificationListenerService : NotificationListenerService() {
     private val signatureLock = Any()
     private val recentContentSignatures = LinkedHashMap<String, Pair<Long, String>>()
     private val MAX_SIGNATURE_CACHE = 120
-    private val DEDUPE_WINDOW_MS = 2_000L
+    private val DEDUPE_WINDOW_MS = 30_000L
 
     override fun onCreate() {
         super.onCreate()

@@ -6,6 +6,8 @@ import com.clarity.auth.dto.UserDTO;
 import com.clarity.auth.entity.User;
 import com.clarity.auth.repository.UserRepository;
 import com.clarity.auth.service.AuthServiceImpl;
+import com.clarity.device.entity.Device;
+import com.clarity.device.repository.DeviceRepository;
 import com.clarity.exception.ApiException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -13,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
@@ -192,5 +195,52 @@ class AuthServiceImplTest {
         UserDTO userDTO = authService.getCurrentUser("Bearer valid-token");
 
         assertThat(userDTO.getEmail()).isEqualTo("alice@gmail.com");
+    }
+
+    @Test
+    @DisplayName("authenticateWithGoogle links matching device and anonymous user devices to signed-in user")
+    @SuppressWarnings("unchecked")
+    void shouldLinkDeviceToUserOnGoogleAuth() {
+        DeviceRepository deviceRepo = mock(DeviceRepository.class);
+        ObjectProvider<DeviceRepository> deviceProvider = mock(ObjectProvider.class);
+        when(deviceProvider.getIfAvailable()).thenReturn(deviceRepo);
+
+        AuthServiceImpl linkingService = new AuthServiceImpl(
+                userRepository, deviceProvider, restTemplate, true, "");
+
+        UUID userId = UUID.randomUUID();
+        when(userRepository.findByEmail("linked@gmail.com")).thenReturn(Optional.empty());
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> {
+            User u = inv.getArgument(0);
+            u.setId(userId);
+            return u;
+        });
+
+        Device primaryDevice = Device.builder()
+                .id(UUID.randomUUID())
+                .installationId("install-1")
+                .deviceKey("device-key-abcdef1234567890")
+                .build();
+        Device otherDevice = Device.builder()
+                .id(UUID.randomUUID())
+                .installationId("install-2")
+                .anonymousUserId("anon-user-1234")
+                .build();
+
+        when(deviceRepo.findByDeviceKey("device-key-abcdef1234567890")).thenReturn(Optional.of(primaryDevice));
+        when(deviceRepo.findByAnonymousUserId("anon-user-1234")).thenReturn(java.util.List.of(otherDevice));
+
+        GoogleAuthRequest request = GoogleAuthRequest.builder()
+                .email("linked@gmail.com")
+                .name("Linked User")
+                .deviceKey("device-key-abcdef1234567890")
+                .anonymousUserId("anon-user-1234")
+                .build();
+
+        linkingService.authenticateWithGoogle(request, "install-1", null);
+
+        assertThat(primaryDevice.getUserId()).isEqualTo(userId);
+        assertThat(primaryDevice.getAnonymousUserId()).isEqualTo("anon-user-1234");
+        assertThat(otherDevice.getUserId()).isEqualTo(userId);
     }
 }

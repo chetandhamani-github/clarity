@@ -1,7 +1,8 @@
-import { Header, HomeSkeleton, ProgressBar, Text, useToast, renderChartPointerLabel } from '@/components/ui';
+import { Header, HomeSkeleton, ProgressBar, Text, useToast } from '@/components/ui';
 import { UpcomingBillsWidget, useBills } from '@/modules/bills';
 import { UpcomingRemindersWidget } from '@/modules/reminders';
 import { SplitwiseWidget } from '@/modules/splitwise';
+import { NetWorthCard } from '@/components/dashboard/NetWorthCard';
 import { SafeToSpendWidget } from '@/components/dashboard/SafeToSpendWidget';
 import { HealthScoreWidget } from '@/components/dashboard/HealthScoreWidget';
 import { SpendingSummaryWidget } from '@/components/dashboard/SpendingSummaryWidget';
@@ -9,7 +10,7 @@ import { AnnouncementBanner } from '@/components/backend';
 import { ReorderableBankAccounts, OnboardingChecklistCard } from '@/components/common';
 import { VoiceTransactionModal } from '@/components/modals/VoiceTransactionModal';
 import type { ParsedVoiceTransaction } from '@/services/voice/voice-parser';
-import { radius, ThemeColors, typography, useTheme } from '@/theme';
+import { ThemeColors, typography, useTheme } from '@/theme';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef, useState } from 'react';
@@ -21,9 +22,7 @@ import {
   StyleSheet,
   TouchableOpacity,
   View,
-  useWindowDimensions,
 } from 'react-native';
-import { LineChart } from 'react-native-gifted-charts';
 import { useSafeInsets } from '@/hooks/use-safe-insets';
 
 import { useAccounts } from '@/hooks/use-accounts';
@@ -38,12 +37,6 @@ import { useDoubleBackToExit } from '@/hooks/use-double-back-to-exit';
 import { useNotifications } from '@/hooks/use-notifications';
 import { formatCurrencyPrivacy, formatDate, formatTransactionTime, getCurrencySymbol, getTransactionSign } from '@/utils/format';
 import { summarizeAccounts } from '@/utils/account-metrics';
-import {
-  buildStartMidEndLabels,
-  normalizeLineChartValues,
-  padChartHistory,
-} from '@/utils/chart-utils';
-import { getLocalTodayYmd } from '@/utils/date';
 import { getCategoryIcon } from '@/utils/icons';
 import { getTransactionDisplayName, hasMeaningfulMerchant } from '@/utils/transaction-display';
 import { useAppStore } from '@/store/use-app-store';
@@ -61,6 +54,7 @@ export default function DashboardScreen() {
   const router = useRouter();
   const { hideBalances, toggleHideBalances, googleDriveConnected } = useAppStore();
   const [isDraggingAccounts, setIsDraggingAccounts] = useState(false);
+  const [isScrubbingChart, setIsScrubbingChart] = useState(false);
   const [showVoiceModal, setShowVoiceModal] = useState(false);
   const { notifications } = useNotifications();
   const unreadNotificationCount = notifications.filter((n) => !n.isRead).length;
@@ -275,47 +269,6 @@ export default function DashboardScreen() {
     return { needsSpent, wantsSpent, savingsSpent };
   }, [plan, spending]);
 
-  // Calculate Net Worth change percentage
-  const nwChangePercent = useMemo(() => {
-    if (nwHistory.length < 2) return 0;
-    const start = nwHistory[0].value;
-    const end = nwHistory[nwHistory.length - 1].value;
-    if (start === 0) return end > 0 ? 100 : end < 0 ? -100 : 0;
-    return ((end - start) / Math.abs(start)) * 100;
-  }, [nwHistory]);
-
-  const isPositiveTrend = nwChangePercent >= 0;
-  const nwTrendStr = `${isPositiveTrend ? '+' : ''}${nwChangePercent.toFixed(1)}%`;
-
-  // Format history for LineChart
-  const paddedHistory = useMemo(
-    () => padChartHistory(nwHistory, 0, getLocalTodayYmd()),
-    [nwHistory]
-  );
-
-  const chartConfig = useMemo(
-    () => normalizeLineChartValues(paddedHistory.map((point) => point.value)),
-    [paddedHistory]
-  );
-
-  const chartData = useMemo(
-    () =>
-      paddedHistory.map((point, index) => ({
-        value: chartConfig.values[index] ?? 0,
-        dataPointText: formatCurrencyPrivacy(point.value, false, hideBalances),
-      })),
-    [paddedHistory, chartConfig.values, hideBalances]
-  );
-
-  const axisDates = useMemo(
-    () => buildStartMidEndLabels(paddedHistory.map((point) => point.date)),
-    [paddedHistory]
-  );
-
-  const { width: windowWidth } = useWindowDimensions();
-  // screen padding 20*2 = 40, card padding 20*2 = 40, border 1*2 = 2 -> chartWidth approx windowWidth - 84
-  const chartWidth = Math.max(160, windowWidth - 84);
-
   // Savings calculation: Income - Expenses (from transactions)
   const savedAmount = Math.max(0, monthlyTotals.income - monthlyTotals.expenses);
 
@@ -366,7 +319,7 @@ export default function DashboardScreen() {
       />
 
       <ScrollView
-        scrollEnabled={!isDraggingAccounts}
+        scrollEnabled={!isDraggingAccounts && !isScrubbingChart}
         contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + 120 }]}
         showsVerticalScrollIndicator={false}
         refreshControl={
@@ -453,130 +406,16 @@ export default function DashboardScreen() {
                     </View>
                   )}
               {/* Main Card: Net Worth */}
-              <View style={styles.netWorthCard}>
-                <View style={styles.netWorthHeader}>
-                  <View style={styles.rowCenterGap6}>
-                    <Text style={styles.netWorthLabel}>TOTAL NET WORTH</Text>
-                    <TouchableOpacity
-                      onPress={toggleHideBalances}
-                      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                      style={styles.eyeIconButton}
-                    >
-                      <MaterialIcons
-                        name={hideBalances ? 'visibility-off' : 'visibility'}
-                        size={16}
-                        color={colors.onSurfaceVariant}
-                      />
-                    </TouchableOpacity>
-                  </View>
-                  <View
-                    style={[
-                      styles.netWorthBadge,
-                      {
-                        backgroundColor: isPositiveTrend
-                          ? colors.primary + '1A'
-                          : colors.error + '1A',
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.netWorthBadgeText,
-                        { color: isPositiveTrend ? colors.primary : colors.error },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {nwTrendStr}
-                    </Text>
-                  </View>
-                </View>
-                <Text style={styles.netWorthAmount}>
-                  {formatCurrencyPrivacy(netWorth, false, hideBalances)}
-                </Text>
-
-                <View style={styles.chartContainer}>
-                  <LineChart
-                    data={chartData}
-                    width={chartWidth}
-                    height={130}
-                    spacing={
-                      chartData.length > 1 ? chartWidth / (chartData.length - 1) : chartWidth
-                    }
-                    adjustToWidth={true}
-                    maxValue={chartConfig.maxValue}
-                    yAxisLabelWidth={0}
-                    yAxisThickness={0}
-                    xAxisThickness={0}
-                    xAxisLabelsHeight={0}
-                    labelsExtraHeight={0}
-                    hideDataPoints
-                    color={isPositiveTrend ? colors.primary : colors.error}
-                    thickness={3}
-                    initialSpacing={0}
-                    endSpacing={0}
-                    areaChart
-                    startFillColor={isPositiveTrend ? colors.primary : colors.error}
-                    startOpacity={0.3}
-                    endFillColor={isPositiveTrend ? colors.primary : colors.error}
-                    endOpacity={0.05}
-                    curved={chartConfig.hasVariance && chartData.length > 2}
-                    hideRules
-                    hideYAxisText
-                    hideAxesAndRules
-                    pointerConfig={{
-                      pointerStripHeight: 135,
-                      pointerStripColor: colors.outline,
-                      pointerStripWidth: 2,
-                      pointerColor: colors.primary,
-                      radius: 6,
-                      pointerLabelWidth: 116,
-                      pointerLabelHeight: 32,
-                      activatePointersOnLongPress: true,
-                      autoAdjustPointerLabelPosition: true,
-                      pointerLabelComponent: renderChartPointerLabel,
-                    }}
-                  />
-                </View>
-
-                {axisDates.length > 0 && (
-                  <View style={styles.chartAxisRow}>
-                    {axisDates.map((dateLabel, idx) => (
-                      <Text key={idx} style={styles.chartAxisText}>
-                        {dateLabel}
-                      </Text>
-                    ))}
-                  </View>
-                )}
-
-                {/* Wealth Portfolio Quick Link */}
-                <TouchableOpacity
-                  style={[
-                    styles.portfolioPillRow,
-                    {
-                      backgroundColor: colors.surfaceContainerLow,
-                      borderColor: colors.surfaceVariant,
-                    },
-                  ]}
-                  onPress={() => router.navigate('/(app)/investments')}
-                  activeOpacity={0.8}
-                >
-                  <View style={styles.portfolioPillLeft}>
-                    <MaterialIcons name="insights" size={14} color="#3B82F6" />
-                    <Text style={[styles.portfolioPillText, { color: colors.onSurface }]}>
-                      {portfolioSummary && portfolioSummary.holdingsCount > 0
-                        ? `Investments: ${formatCurrencyPrivacy(
-                            investmentsValue,
-                            false,
-                            hideBalances
-                          )}`
-                        : 'Wealth & Investments Cockpit'}
-                    </Text>
-                  </View>
-                  <Text style={[styles.portfolioPillCta, { color: colors.primary }]}>
-                    {portfolioSummary && portfolioSummary.holdingsCount > 0 ? 'Cockpit →' : 'Explore →'}
-                  </Text>
-                </TouchableOpacity>
-              </View>
+              <NetWorthCard
+                netWorth={netWorth}
+                history={nwHistory}
+                investmentsValue={investmentsValue}
+                holdingsCount={portfolioSummary?.holdingsCount ?? 0}
+                hideBalances={hideBalances}
+                onToggleHideBalances={toggleHideBalances}
+                onPressInvestments={() => router.navigate('/(app)/investments')}
+                onScrubStateChange={setIsScrubbingChart}
+              />
 
               {/* Quick Actions: Voice Add & Copilot */}
               <View style={styles.quickActionsRow}>
@@ -912,11 +751,6 @@ const getStyles = (colors: ThemeColors) => {
       gap: 6,
       alignItems: 'center',
     },
-    rowCenterGap6: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-    },
     autoTrackBanner: {
       marginBottom: 16,
       padding: 16,
@@ -1033,14 +867,6 @@ const getStyles = (colors: ThemeColors) => {
     scrollContent: {
       paddingHorizontal: 20,
       paddingTop: 16,
-    },
-    netWorthCard: {
-      backgroundColor: colors.surfaceContainerLowest,
-      borderRadius: 16,
-      borderWidth: 1,
-      borderColor: colors.surfaceVariant,
-      padding: 20,
-      marginBottom: 16,
     },
     welcomeHeroCard: {
       backgroundColor: colors.surfaceContainerLowest,
@@ -1169,82 +995,6 @@ const getStyles = (colors: ThemeColors) => {
       lineHeight: 16,
       color: colors.onPrimaryContainer,
       opacity: 0.85,
-    },
-    netWorthHeader: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'flex-start',
-      marginBottom: 8,
-    },
-    netWorthLabel: {
-      ...typography.labelMd,
-      color: colors.onSurfaceVariant,
-    },
-    eyeIconButton: {
-      padding: 2,
-      justifyContent: 'center',
-      alignItems: 'center',
-    },
-    netWorthBadge: {
-      backgroundColor: colors.primary + '1A',
-      paddingHorizontal: 8,
-      paddingVertical: 4,
-      borderRadius: radius.full,
-      flexShrink: 0,
-    },
-    netWorthBadgeText: {
-      ...typography.labelMd,
-      color: colors.primary,
-    },
-    netWorthAmount: {
-      ...typography.dataLg,
-      color: colors.onSurface,
-      marginBottom: 8,
-    },
-    chartContainer: {
-      marginTop: 12,
-      height: 142,
-      overflow: 'visible',
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    chartAxisRow: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      marginTop: 4,
-      paddingHorizontal: 2,
-    },
-    chartAxisText: {
-      ...typography.labelMd,
-      fontSize: 10,
-      color: colors.onSurfaceVariant,
-    },
-    portfolioPillRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      paddingHorizontal: 12,
-      paddingVertical: 8,
-      borderRadius: radius.lg,
-      borderWidth: 1,
-      marginTop: 12,
-    },
-    portfolioPillLeft: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-      flex: 1,
-    },
-    portfolioPillText: {
-      ...typography.labelMd,
-      fontFamily: 'Manrope_700Bold',
-      fontSize: 12,
-    },
-    portfolioPillCta: {
-      ...typography.labelMd,
-      fontFamily: 'Manrope_700Bold',
-      fontSize: 12,
-      marginLeft: 8,
     },
     snapshotRow: {
       flexDirection: 'row',

@@ -2,6 +2,8 @@ package com.clarity.auth.dto;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 import lombok.*;
 
 @Data
@@ -22,4 +24,14 @@ public class GoogleAuthRequest {
 
     @Schema(description = "User profile photo URL (optional fallback)")
     private String avatarUrl;
+
+    @Size(max = 128, message = "deviceKey must not exceed 128 characters")
+    @Pattern(regexp = "^(?:|[A-Za-z0-9._:-]{16,128})$", message = "deviceKey format is invalid")
+    @Schema(description = "Optional hashed persistent device key to link this device to the user")
+    private String deviceKey;
+
+    @Size(max = 128, message = "anonymousUserId must not exceed 128 characters")
+    @Pattern(regexp = "^(?:|[A-Za-z0-9._:-]{8,128})$", message = "anonymousUserId format is invalid")
+    @Schema(description = "Optional anonymous user ID to merge devices after sign-in")
+    private String anonymousUserId;
 }

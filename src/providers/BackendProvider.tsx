@@ -11,7 +11,7 @@ import { useFeatureFlagStore } from '@/store/featureFlag.store';
 import { useRemoteConfigStore } from '@/store/remoteConfig.store';
 import { initNetworkMonitoring } from '@/store/use-network-store';
 import { getInstallationId } from '@/utils/installationId';
-import { createContext, ReactNode, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { AppState, type AppStateStatus, StyleSheet, View } from 'react-native';
 
 interface BackendContextValue {
@@ -37,46 +37,58 @@ interface BackendProviderProps {
 export function BackendProvider({ children }: BackendProviderProps) {
   const [installationId] = useState<string>(() => getInstallationId());
   const [deviceStatus, setDeviceStatus] = useState<DeviceStatusResult | null>(null);
+  const startupInFlightRef = useRef<Promise<void> | null>(null);
 
   const setConfig = useRemoteConfigStore((state) => state.setConfig);
   const setFlags = useFeatureFlagStore((state) => state.setFlags);
 
   const runStartupSequence = useCallback(async () => {
-    try {
-      // 1. Register device silently in background (non-blocking)
-      registerDevice().catch(() => {});
-
-      // 2. Check device status & lifecycle constraints
-      const statusResult = await checkDeviceStatus(installationId);
-      setDeviceStatus(statusResult);
-
-      // 3. Fetch remote config, feature flags, and announcements in parallel
-      const [configRes, flagsRes] = await Promise.allSettled([
-        fetchRemoteConfig(),
-        fetchFeatureFlags(),
-        fetchAnnouncements(),
-      ]);
-
-      if (configRes.status === 'fulfilled' && configRes.value) {
-        setConfig(configRes.value);
-      }
-      if (flagsRes.status === 'fulfilled' && flagsRes.value) {
-        setFlags(flagsRes.value);
-      }
-
-      // 4. Trigger silent Splitwise sync in background
-      SplitwiseSyncService.getInstance().syncWithCloud().catch(() => {});
-    } catch {
-      // Offline resilience: allow normal app usage
-      setDeviceStatus({
-        allowed: true,
-        blocked: false,
-        maintenanceMode: false,
-        forceUpdate: false,
-        minimumVersion: '1.0.0',
-        status: 'ACTIVE',
-      });
+    if (startupInFlightRef.current) {
+      return startupInFlightRef.current;
     }
+
+    const sequencePromise = (async () => {
+      try {
+        // 1. Register/reconcile device identity first so reinstalls bind to existing deviceKey before status check
+        await registerDevice(undefined, 1).catch(() => null);
+
+        // 2. Check device status & lifecycle constraints
+        const statusResult = await checkDeviceStatus(installationId);
+        setDeviceStatus(statusResult);
+
+        // 3. Fetch remote config, feature flags, and announcements in parallel
+        const [configRes, flagsRes] = await Promise.allSettled([
+          fetchRemoteConfig(),
+          fetchFeatureFlags(),
+          fetchAnnouncements(),
+        ]);
+
+        if (configRes.status === 'fulfilled' && configRes.value) {
+          setConfig(configRes.value);
+        }
+        if (flagsRes.status === 'fulfilled' && flagsRes.value) {
+          setFlags(flagsRes.value);
+        }
+
+        // 4. Trigger silent Splitwise sync in background
+        SplitwiseSyncService.getInstance().syncWithCloud().catch(() => {});
+      } catch {
+        // Offline resilience: allow normal app usage
+        setDeviceStatus({
+          allowed: true,
+          blocked: false,
+          maintenanceMode: false,
+          forceUpdate: false,
+          minimumVersion: '1.0.0',
+          status: 'ACTIVE',
+        });
+      }
+    })().finally(() => {
+      startupInFlightRef.current = null;
+    });
+
+    startupInFlightRef.current = sequencePromise;
+    return sequencePromise;
   }, [installationId, setConfig, setFlags]);
 
   useEffect(() => {

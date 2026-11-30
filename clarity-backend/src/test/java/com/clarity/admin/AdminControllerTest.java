@@ -30,6 +30,9 @@ class AdminControllerTest {
     void shouldReturnStatsWithValidKey() throws Exception {
         AdminStatsResponse response = AdminStatsResponse.builder()
                 .totalDevices(42)
+                .totalInstallations(55)
+                .uniqueUsers(30)
+                .authenticatedDevices(12)
                 .activeDevicesLast7Days(15)
                 .maintenanceMode(false)
                 .minAppVersion("1.0.0")
@@ -45,6 +48,9 @@ class AdminControllerTest {
         mockMvc.perform(get("/api/v1/admin/stats").header("X-Admin-Key", "test-key"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalDevices").value(42))
+                .andExpect(jsonPath("$.totalInstallations").value(55))
+                .andExpect(jsonPath("$.uniqueUsers").value(30))
+                .andExpect(jsonPath("$.authenticatedDevices").value(12))
                 .andExpect(jsonPath("$.totalFeatureFlags").value(5))
                 .andExpect(jsonPath("$.databaseStatus").value("Connected"));
     }

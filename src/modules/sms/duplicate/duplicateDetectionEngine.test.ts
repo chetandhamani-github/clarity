@@ -2,9 +2,10 @@ import {
   DuplicateDetectionEngine,
   areMerchantsCompatible,
   areAccountMasksCompatible,
+  areBanksCompatible,
   extractReferenceToken,
 } from './duplicateDetectionEngine';
-import type { ExtractedTransaction } from '@/modules/sms/types';
+import type { ExtractedTransaction, ParsedTransaction } from '@/modules/sms/types';
 
 describe('DuplicateDetectionEngine', () => {
   beforeEach(() => {
@@ -173,8 +174,151 @@ describe('DuplicateDetectionEngine', () => {
 
     expect(areAccountMasksCompatible('XXXX', '1234')).toBe(true);
     expect(areAccountMasksCompatible('1234', '1234')).toBe(true);
+    expect(areAccountMasksCompatible('123', '0123')).toBe(true);
     expect(areAccountMasksCompatible('1234', '5678')).toBe(false);
 
+    expect(areBanksCompatible('Bank / UPI', 'HDFC Bank')).toBe(true);
+    expect(areBanksCompatible('HDFC', 'HDFC Bank')).toBe(true);
+    expect(areBanksCompatible('SBI', 'State Bank of India')).toBe(true);
+    expect(areBanksCompatible('HDFC Bank', 'ICICI Bank')).toBe(false);
+
     expect(extractReferenceToken('UPI/412345678901/SWIGGY')).toBe('412345678901');
+  });
+
+  it('deduplicates same-bank updated notifications with missing or enriched merchant', async () => {
+    DuplicateDetectionEngine.addToCache({
+      id: 'tx-bank-initial',
+      amount: 500,
+      accountMask: '1234',
+      type: 'DEBIT',
+      merchant: '',
+      bank: 'HDFC Bank',
+      timestamp: 1705315200000,
+    });
+
+    const updatedSameBank = await DuplicateDetectionEngine.isDuplicate(
+      {
+        amount: 500,
+        accountMask: '1234',
+        type: 'DEBIT',
+        merchant: 'Swiggy',
+        bank: 'HDFC Bank',
+        timestamp: 1705315200000 + 25 * 1000,
+      },
+      { checkDatabase: false }
+    );
+    expect(updatedSameBank.isDuplicate).toBe(true);
+    expect(updatedSameBank.duplicateOfId).toBe('tx-bank-initial');
+
+    const repeatedEmptyMerchant = await DuplicateDetectionEngine.isDuplicate(
+      {
+        amount: 500,
+        accountMask: '1234',
+        type: 'DEBIT',
+        merchant: '',
+        bank: 'HDFC Bank',
+        timestamp: 1705315200000 + 45 * 1000,
+      },
+      { checkDatabase: false }
+    );
+    expect(repeatedEmptyMerchant.isDuplicate).toBe(true);
+  });
+
+  it('deduplicates delayed cross-app alerts within 15m and phone VPA vs contact name', async () => {
+    DuplicateDetectionEngine.addToCache({
+      id: 'tx-gpay-contact',
+      amount: 750,
+      accountMask: 'XXXX',
+      type: 'DEBIT',
+      merchant: 'Ramesh Kumar',
+      bank: 'Bank / UPI',
+      timestamp: 1705315200000,
+    });
+
+    const delayedBankAlert = await DuplicateDetectionEngine.isDuplicate(
+      {
+        amount: 750,
+        accountMask: '4321',
+        type: 'DEBIT',
+        merchant: '+91 98765 43210',
+        bank: 'HDFC Bank',
+        referenceNumber: '512345678901',
+        timestamp: 1705315200000 + 8 * 60 * 1000,
+      },
+      { checkDatabase: false }
+    );
+    expect(delayedBankAlert.isDuplicate).toBe(true);
+    expect(delayedBankAlert.duplicateOfId).toBe('tx-gpay-contact');
+  });
+
+  it('keeps concurrent same-amount debits from two different concrete banks separate', async () => {
+    DuplicateDetectionEngine.addToCache({
+      id: 'tx-hdfc',
+      amount: 500,
+      accountMask: 'XXXX',
+      type: 'DEBIT',
+      merchant: '',
+      bank: 'HDFC Bank',
+      timestamp: 1705315200000,
+    });
+
+    const iciciDebit = await DuplicateDetectionEngine.isDuplicate(
+      {
+        amount: 500,
+        accountMask: 'XXXX',
+        type: 'DEBIT',
+        merchant: '',
+        bank: 'ICICI Bank',
+        timestamp: 1705315200000 + 60 * 1000,
+      },
+      { checkDatabase: false }
+    );
+    expect(iciciDebit.isDuplicate).toBe(false);
+  });
+
+  it('collapses duplicate unlinked parsed transactions while keeping distinct ones', () => {
+    const base: ParsedTransaction = {
+      id: 'p1',
+      smsId: 's1',
+      amount: 450,
+      type: 'DEBIT',
+      merchant: 'Chai Point',
+      category: 'Food & Dining',
+      bank: 'Bank / UPI',
+      accountMask: 'XXXX',
+      timestamp: 1705315200000,
+      confidence: 0.9,
+      isDuplicate: false,
+      createdAt: '2026-11-30T00:00:00.000Z',
+    };
+
+    const result = DuplicateDetectionEngine.collapseDuplicates([
+      base,
+      {
+        ...base,
+        id: 'p2',
+        smsId: 's2',
+        merchant: 'chaipoint@okicici',
+        bank: 'HDFC Bank',
+        accountMask: '1234',
+        referenceNumber: '412345678901',
+        timestamp: 1705315200000 + 120 * 1000,
+      },
+      {
+        ...base,
+        id: 'p3',
+        smsId: 's3',
+        amount: 200,
+        merchant: 'Metro',
+        timestamp: 1705315200000 + 180 * 1000,
+      },
+    ]);
+
+    expect(result.primaries.map((p) => p.id)).toEqual(['p1', 'p3']);
+    expect(result.primaries[0].bank).toBe('HDFC Bank');
+    expect(result.primaries[0].accountMask).toBe('1234');
+    expect(result.duplicates).toHaveLength(1);
+    expect(result.duplicates[0].primaryId).toBe('p1');
+    expect(result.duplicates[0].duplicate.id).toBe('p2');
   });
 });

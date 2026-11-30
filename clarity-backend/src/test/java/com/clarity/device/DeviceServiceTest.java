@@ -131,4 +131,121 @@ class DeviceServiceTest {
 
         assertThrows(ResourceNotFoundException.class, () -> deviceService.getDeviceStatus("inst-missing"));
     }
+
+    @Test
+    @DisplayName("registerDevice deduplicates reinstalls by deviceKey, increments installCount, and preserves BLOCKED status")
+    void shouldDeduplicateReinstallsByDeviceKeyAndPreserveStatus() {
+        existingDevice.setDeviceKey("device-key-abcdef1234567890");
+        existingDevice.setInstallCount(2);
+        existingDevice.setStatus(DeviceStatus.BLOCKED);
+
+        DeviceRegistrationRequest request = DeviceRegistrationRequest.builder()
+                .installationId("inst-reinstall-999")
+                .deviceKey("device-key-abcdef1234567890")
+                .anonymousUserId("anon-user-1234")
+                .platform("android")
+                .appVersion("1.3.0")
+                .buildNumber("12")
+                .deviceModel("Pixel 8")
+                .deviceName("Pixel 8")
+                .build();
+
+        when(deviceRepository.findByDeviceKey("device-key-abcdef1234567890"))
+                .thenReturn(Optional.of(existingDevice));
+        when(deviceRepository.findByInstallationId("inst-reinstall-999"))
+                .thenReturn(Optional.empty());
+        when(deviceRepository.save(any(Device.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        DeviceRegistrationResponse response = deviceService.registerDevice(request);
+
+        assertTrue(response.isSuccess());
+        assertEquals(deviceId, response.getDeviceId());
+        assertEquals(DeviceStatus.BLOCKED, response.getStatus());
+        assertEquals(3, response.getInstallCount());
+        assertEquals("inst-reinstall-999", existingDevice.getInstallationId());
+        assertEquals("anon-user-1234", existingDevice.getAnonymousUserId());
+        assertEquals("12", existingDevice.getBuildNumber());
+        assertEquals("Pixel 8", existingDevice.getDeviceModel());
+    }
+
+    @Test
+    @DisplayName("registerDevice attaches deviceKey to legacy installation without incrementing installCount")
+    void shouldAttachDeviceKeyToLegacyInstallation() {
+        existingDevice.setDeviceKey(null);
+        existingDevice.setInstallCount(1);
+
+        DeviceRegistrationRequest request = DeviceRegistrationRequest.builder()
+                .installationId("inst-12345")
+                .deviceKey("device-key-abcdef1234567890")
+                .platform("android")
+                .appVersion("1.2.0")
+                .build();
+
+        when(deviceRepository.findByDeviceKey("device-key-abcdef1234567890"))
+                .thenReturn(Optional.empty());
+        when(deviceRepository.findByInstallationId("inst-12345"))
+                .thenReturn(Optional.of(existingDevice));
+        when(deviceRepository.save(any(Device.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        DeviceRegistrationResponse response = deviceService.registerDevice(request);
+
+        assertTrue(response.isSuccess());
+        assertEquals(deviceId, response.getDeviceId());
+        assertEquals(1, response.getInstallCount());
+        assertEquals("device-key-abcdef1234567890", existingDevice.getDeviceKey());
+    }
+
+    @Test
+    @DisplayName("registerDevice merges duplicate unkeyed row when reconciling by deviceKey")
+    void shouldMergeDuplicateUnkeyedRowDuringReconciliation() {
+        existingDevice.setDeviceKey("device-key-abcdef1234567890");
+        existingDevice.setInstallCount(1);
+
+        Device staleRow = Device.builder()
+                .id(UUID.randomUUID())
+                .installationId("inst-new-collision")
+                .status(DeviceStatus.SUSPENDED)
+                .installCount(1)
+                .anonymousUserId("anon-from-stale")
+                .build();
+
+        DeviceRegistrationRequest request = DeviceRegistrationRequest.builder()
+                .installationId("inst-new-collision")
+                .deviceKey("device-key-abcdef1234567890")
+                .platform("android")
+                .appVersion("1.2.0")
+                .build();
+
+        when(deviceRepository.findByDeviceKey("device-key-abcdef1234567890"))
+                .thenReturn(Optional.of(existingDevice));
+        when(deviceRepository.findByInstallationId("inst-new-collision"))
+                .thenReturn(Optional.of(staleRow));
+        when(deviceRepository.save(any(Device.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        DeviceRegistrationResponse response = deviceService.registerDevice(request);
+
+        verify(deviceRepository).delete(staleRow);
+        verify(deviceRepository).flush();
+        assertEquals(deviceId, response.getDeviceId());
+        assertEquals(DeviceStatus.SUSPENDED, response.getStatus());
+        assertEquals(2, response.getInstallCount());
+        assertEquals("inst-new-collision", existingDevice.getInstallationId());
+        assertEquals("anon-from-stale", existingDevice.getAnonymousUserId());
+    }
+
+    @Test
+    @DisplayName("getDeviceStatus falls back to deviceKey when installationId is not yet registered")
+    void shouldFallbackToDeviceKeyForStatusCheck() {
+        existingDevice.setStatus(DeviceStatus.BLOCKED);
+        when(deviceRepository.findByInstallationId("brand-new-install")).thenReturn(Optional.empty());
+        when(deviceRepository.findByDeviceKey("device-key-abcdef1234567890"))
+                .thenReturn(Optional.of(existingDevice));
+
+        DeviceStatusResponse response = deviceService.getDeviceStatus(
+                "brand-new-install",
+                "device-key-abcdef1234567890"
+        );
+
+        assertEquals(DeviceStatus.BLOCKED, response.getStatus());
+    }
 }

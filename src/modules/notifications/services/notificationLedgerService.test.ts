@@ -1,5 +1,7 @@
+import { DeviceEventEmitter } from 'react-native';
 import { SmsDao } from '@/modules/sms/storage/smsDao';
 import type { ParsedTransaction } from '@/modules/sms/types';
+import { LINKED_SMS_BALANCE_SNAPSHOT_SQL } from '@/services/database/reconciliation-service';
 import type { Account } from '@/types';
 import {
   NotificationLedgerService,
@@ -10,6 +12,8 @@ jest.mock('@/modules/sms/storage/smsDao', () => ({
   SmsDao: {
     getParsedTransactionById: jest.fn().mockResolvedValue(null),
     enrichParsedTransaction: jest.fn().mockResolvedValue(undefined),
+    markParsedTransactionAsDuplicate: jest.fn().mockResolvedValue(undefined),
+    getUnlinkedParsedTransactions: jest.fn().mockResolvedValue([]),
     reassignParsedTransactionLink: jest.fn().mockResolvedValue(undefined),
     linkClarityTransaction: jest.fn().mockResolvedValue(undefined),
     getTransactionsForRecurringAnalysis: jest.fn().mockResolvedValue([]),
@@ -359,6 +363,253 @@ describe('NotificationLedgerService & resolveTargetAccountPreview', () => {
       'DELETE FROM transactions WHERE id = ?',
       expect.anything()
     );
+  });
+
+  it('scopes SMS balance reconciliation to accounts with snapshots and leaves debt-credited bank balances intact', async () => {
+    const { getAllAccounts, updateAccountBalance } = require('@/services/database/account-dao');
+    const { getDatabase } = require('@/services/database');
+    const db = getDatabase();
+
+    getAllAccounts.mockResolvedValue([
+      makeAccount({
+        id: 'acc-hdfc',
+        name: 'HDFC Savings',
+        institution: 'HDFC Bank',
+        lastFour: '1111',
+        balance: 12000,
+      }),
+      makeAccount({
+        id: 'acc-sbi',
+        name: 'SBI Savings',
+        institution: 'State Bank of India',
+        lastFour: '2222',
+        balance: 8000,
+      }),
+      makeAccount({
+        id: 'acc-debt',
+        name: 'Personal Loan',
+        type: 'loan',
+        institution: 'Loan',
+        lastFour: '',
+        balance: -2000,
+      }),
+    ]);
+
+    // Older snapshot in DB for acc-hdfc would have wiped its manual +2000 debt transfer if unscoped
+    db.getFirstAsync.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (sql === LINKED_SMS_BALANCE_SNAPSHOT_SQL && Array.isArray(params) && params[0] === 'acc-sbi') {
+        return {
+          available_balance: 8500,
+          transaction_date: '2026-11-27T10:00:00.000Z',
+          transaction_id: 'clarity-tx-sbi',
+        };
+      }
+      return null;
+    });
+
+    await NotificationLedgerService.importParsedTransactions([
+      makeParsedTx({
+        id: 'parsed-sbi-credit',
+        smsId: 'notif-sbi-credit',
+        amount: 500,
+        type: 'CREDIT',
+        merchant: 'Interest',
+        bank: 'State Bank of India',
+        accountMask: '2222',
+        availableBalance: 8500,
+        rawBody: 'Rs.500 credited to SBI a/c xx2222. Avl Bal Rs.8500',
+      }),
+    ]);
+
+    expect(updateAccountBalance).toHaveBeenCalledWith('acc-sbi', 8500);
+    expect(updateAccountBalance).not.toHaveBeenCalledWith('acc-hdfc', expect.anything());
+  });
+
+  it('reconciles paired transfer destination account using its CREDIT snapshot and subsequent transfers', async () => {
+    const { getAllAccounts, updateAccountBalance } = require('@/services/database/account-dao');
+    const { getDatabase } = require('@/services/database');
+    const emitSpy = jest.spyOn(DeviceEventEmitter, 'emit');
+    const db = getDatabase();
+
+    getAllAccounts.mockResolvedValue([
+      makeAccount({
+        id: 'acc-hdfc',
+        name: 'HDFC Savings',
+        institution: 'HDFC Bank',
+        lastFour: '1234',
+        balance: 12000,
+      }),
+    ]);
+
+    db.getFirstAsync.mockResolvedValueOnce({
+      available_balance: 12000,
+      transaction_date: '2026-11-27T10:00:00.000Z',
+      transaction_id: 'tx-paired-transfer',
+    });
+    db.getAllAsync.mockResolvedValueOnce([
+      {
+        id: 'tx-post-transfer',
+        amount: 1000,
+        type: 'transfer',
+        account_id: 'acc-debt',
+        to_account_id: 'acc-hdfc',
+        date: '2026-11-27T12:00:00.000Z',
+        created_at: '2026-11-27T12:00:00.000Z',
+      },
+    ]);
+
+    await NotificationLedgerService.reconcileAvailableBalances(['acc-hdfc']);
+
+    expect(db.getFirstAsync).toHaveBeenCalledWith(LINKED_SMS_BALANCE_SNAPSHOT_SQL, [
+      'acc-hdfc',
+      'acc-hdfc',
+    ]);
+    expect(updateAccountBalance).toHaveBeenCalledWith('acc-hdfc', 13000);
+    expect(emitSpy).toHaveBeenCalledWith('transactionsUpdated');
+  });
+
+  it('reassigns to_account_id without overwriting source account when enriching a duplicate CREDIT transfer leg', async () => {
+    const { getAllAccounts, updateAccountBalance } = require('@/services/database/account-dao');
+    const { getDatabase } = require('@/services/database');
+    const db = getDatabase();
+
+    getAllAccounts.mockResolvedValue([
+      makeAccount({
+        id: 'acc-primary',
+        name: 'Primary Bank Account',
+        institution: 'Bank / UPI',
+        lastFour: '',
+        balance: 5000,
+      }),
+      makeAccount({
+        id: 'acc-hdfc',
+        name: 'HDFC Savings',
+        institution: 'HDFC Bank',
+        lastFour: '1234',
+        balance: 10000,
+      }),
+    ]);
+
+    const originalCreditLeg: ParsedTransaction = makeParsedTx({
+      id: 'parsed-credit-sparse',
+      type: 'CREDIT',
+      amount: 2000,
+      bank: 'Bank / UPI',
+      accountMask: 'XXXX',
+      transactionId: 'clarity-tx-transfer',
+    });
+    (SmsDao.getParsedTransactionById as jest.Mock).mockResolvedValueOnce(originalCreditLeg);
+
+    db.getFirstAsync.mockResolvedValueOnce({
+      account_id: 'acc-sbi',
+      to_account_id: 'acc-primary',
+      amount: 2000,
+      type: 'transfer',
+    });
+
+    const enriched = await NotificationLedgerService.enrichDuplicateTransaction({
+      ...originalCreditLeg,
+      id: 'parsed-credit-rich',
+      bank: 'HDFC Bank',
+      accountMask: '1234',
+      availableBalance: 12000,
+      isDuplicate: true,
+      duplicateOf: 'parsed-credit-sparse',
+    });
+
+    expect(enriched).toBe(true);
+    expect(updateAccountBalance).toHaveBeenCalledWith('acc-primary', 3000);
+    expect(updateAccountBalance).toHaveBeenCalledWith('acc-hdfc', 12000);
+    expect(db.runAsync).toHaveBeenCalledWith(
+      'UPDATE transactions SET to_account_id = ? WHERE id = ?',
+      ['acc-hdfc', 'clarity-tx-transfer']
+    );
+  });
+
+  it('upgrades a weak VPA/phone merchant label on primary row when a human merchant duplicate arrives', async () => {
+    const { getAllAccounts } = require('@/services/database/account-dao');
+    getAllAccounts.mockResolvedValue([makeAccount({ id: 'acc-1', institution: 'HDFC Bank', lastFour: '1234' })]);
+
+    const weakOriginal: ParsedTransaction = makeParsedTx({
+      id: 'parsed-vpa',
+      merchant: '9876543210@okicici',
+      bank: 'HDFC Bank',
+      accountMask: '1234',
+    });
+    (SmsDao.getParsedTransactionById as jest.Mock).mockResolvedValueOnce(weakOriginal);
+
+    const enriched = await NotificationLedgerService.enrichDuplicateTransaction({
+      ...weakOriginal,
+      id: 'parsed-gpay',
+      merchant: 'Rahul Sharma',
+      isDuplicate: true,
+      duplicateOf: 'parsed-vpa',
+    });
+
+    expect(enriched).toBe(true);
+    expect(SmsDao.enrichParsedTransaction).toHaveBeenCalledWith('parsed-vpa', {
+      merchant: 'Rahul Sharma',
+    });
+  });
+
+  it('collapses unlinked duplicate pairs, marks secondary rows in SQLite, and enriches primary', async () => {
+    const { getAllAccounts } = require('@/services/database/account-dao');
+    getAllAccounts.mockResolvedValue([makeAccount({ id: 'acc-1', institution: 'HDFC Bank', lastFour: '1234' })]);
+
+    const gpayTx: ParsedTransaction = makeParsedTx({
+      id: 'parsed-gpay',
+      smsId: 'com.google.android.apps.nbu.paisa.user|notif-1',
+      merchant: 'Rahul Sharma',
+      bank: 'Bank / UPI',
+      accountMask: 'XXXX',
+      amount: 450,
+      timestamp: 1732000000000,
+    });
+    const bankSmsTx: ParsedTransaction = makeParsedTx({
+      id: 'parsed-hdfc',
+      smsId: 'com.google.android.apps.messaging|notif-2',
+      merchant: '9876543210@okicici',
+      bank: 'HDFC Bank',
+      accountMask: '1234',
+      amount: 450,
+      timestamp: 1732000030000,
+    });
+
+    (SmsDao.getParsedTransactionById as jest.Mock).mockResolvedValueOnce(gpayTx);
+    (SmsDao.getUnlinkedParsedTransactions as jest.Mock).mockResolvedValueOnce([gpayTx]);
+
+    const collapsed = await NotificationLedgerService.collapseUnlinkedDuplicates([gpayTx, bankSmsTx]);
+
+    expect(SmsDao.markParsedTransactionAsDuplicate).toHaveBeenCalledWith('parsed-hdfc', 'parsed-gpay');
+    expect(SmsDao.enrichParsedTransaction).toHaveBeenCalledWith('parsed-gpay', {
+      bank: 'HDFC Bank',
+      accountMask: '1234',
+    });
+    expect(collapsed).toEqual([gpayTx]);
+  });
+
+  it('skips importParsedTransactions if fresh DB state shows row was already linked or marked duplicate', async () => {
+    const { getAllAccounts } = require('@/services/database/account-dao');
+    const { insertTransaction } = require('@/services/database/transaction-dao');
+    getAllAccounts.mockResolvedValue([makeAccount({ id: 'acc-1', institution: 'HDFC Bank', lastFour: '1234' })]);
+    const tx = makeParsedTx({ id: 'parsed-race' });
+
+    (SmsDao.getParsedTransactionById as jest.Mock).mockResolvedValueOnce({
+      ...tx,
+      isDuplicate: true,
+      duplicateOf: 'parsed-primary',
+    });
+
+    await NotificationLedgerService.importParsedTransactions([tx]);
+    expect(insertTransaction).not.toHaveBeenCalled();
+
+    (SmsDao.getParsedTransactionById as jest.Mock).mockResolvedValueOnce({
+      ...tx,
+      transactionId: 'clarity-tx-existing',
+    });
+
+    await NotificationLedgerService.importParsedTransactions([tx]);
+    expect(insertTransaction).not.toHaveBeenCalled();
   });
 });
 

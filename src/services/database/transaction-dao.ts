@@ -290,6 +290,55 @@ export interface InsertTransactionOptions {
   updateAccountBalance?: boolean;
 }
 
+let transactionWriteQueue: Promise<void> = Promise.resolve();
+
+async function runInSerializedTransaction(
+  db: ReturnType<typeof getDatabase>,
+  work: () => Promise<void>
+): Promise<void> {
+  const execute = async () => {
+    if (typeof db.withTransactionAsync === 'function') {
+      await db.withTransactionAsync(work);
+    } else {
+      await db.execAsync('BEGIN TRANSACTION');
+      try {
+        await work();
+        await db.execAsync('COMMIT');
+      } catch (error) {
+        await db.execAsync('ROLLBACK');
+        throw error;
+      }
+    }
+  };
+
+  const run = transactionWriteQueue.then(execute, execute);
+  transactionWriteQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+async function adjustAccountBalance(
+  db: ReturnType<typeof getDatabase>,
+  accountId: string,
+  delta: number,
+  updatedAt: string
+): Promise<void> {
+  if (!Number.isFinite(delta) || delta === 0) return;
+  try {
+    await db.runAsync(
+      'UPDATE accounts SET balance = ROUND(COALESCE(balance, 0) + ?, 2), updated_at = ? WHERE id = ?',
+      [delta, updatedAt, accountId]
+    );
+  } catch {
+    await db.runAsync(
+      'UPDATE accounts SET balance = ROUND(COALESCE(balance, 0) + ?, 2) WHERE id = ?',
+      [delta, accountId]
+    );
+  }
+}
+
 export async function insertTransaction(
   data: Omit<Transaction, 'id'>,
   options: InsertTransactionOptions = {}
@@ -407,33 +456,17 @@ export async function insertTransaction(
       );
     }
 
+    const mutationTimestamp = new Date().toISOString();
     if (shouldUpdateAccountBalance && balanceChange !== 0) {
-      await db.runAsync(
-        'UPDATE accounts SET balance = ROUND(COALESCE(balance, 0) + ?, 2) WHERE id = ?',
-        [balanceChange, data.accountId]
-      );
+      await adjustAccountBalance(db, data.accountId, balanceChange, mutationTimestamp);
     }
 
     if (shouldUpdateAccountBalance && toAccount && data.toAccountId) {
-      await db.runAsync(
-        'UPDATE accounts SET balance = ROUND(COALESCE(balance, 0) + ?, 2) WHERE id = ?',
-        [data.amount, data.toAccountId]
-      );
+      await adjustAccountBalance(db, data.toAccountId, data.amount, mutationTimestamp);
     }
   };
 
-  if (typeof db.withTransactionAsync === 'function') {
-    await db.withTransactionAsync(executeInsert);
-  } else {
-    await db.execAsync('BEGIN TRANSACTION');
-    try {
-      await executeInsert();
-      await db.execAsync('COMMIT');
-    } catch (error) {
-      await db.execAsync('ROLLBACK');
-      throw error;
-    }
-  }
+  await runInSerializedTransaction(db, executeInsert);
 
   // Trigger auto-settlement for unpaid bills if this is an expense
   if (data.type === 'expense') {
@@ -504,21 +537,16 @@ export async function updateTransaction(
       newType !== 'expense' || Math.abs(newAmount - oldTx.amount) > Math.max(1, oldTx.amount * 0.02);
 
     // 2. Atomically revert old transaction's effect on accounts
+    const mutationTimestamp = new Date().toISOString();
     let balanceRevert = 0;
     if (oldTx.type === 'income') balanceRevert = -oldTx.amount;
     else if (oldTx.type === 'expense' || oldTx.type === 'transfer') balanceRevert = oldTx.amount;
 
     if (balanceRevert !== 0) {
-      await db.runAsync(
-        'UPDATE accounts SET balance = ROUND(COALESCE(balance, 0) + ?, 2) WHERE id = ?',
-        [balanceRevert, oldTx.account_id]
-      );
+      await adjustAccountBalance(db, oldTx.account_id, balanceRevert, mutationTimestamp);
     }
     if (oldTx.type === 'transfer' && oldTx.to_account_id) {
-      await db.runAsync(
-        'UPDATE accounts SET balance = ROUND(COALESCE(balance, 0) - ?, 2) WHERE id = ?',
-        [oldTx.amount, oldTx.to_account_id]
-      );
+      await adjustAccountBalance(db, oldTx.to_account_id, -oldTx.amount, mutationTimestamp);
     }
 
     // 3. Atomically apply new transaction's effect on target accounts
@@ -527,16 +555,10 @@ export async function updateTransaction(
     else if (newType === 'expense' || newType === 'transfer') balanceApply = -newAmount;
 
     if (balanceApply !== 0) {
-      await db.runAsync(
-        'UPDATE accounts SET balance = ROUND(COALESCE(balance, 0) + ?, 2) WHERE id = ?',
-        [balanceApply, newAccountId]
-      );
+      await adjustAccountBalance(db, newAccountId, balanceApply, mutationTimestamp);
     }
     if (newType === 'transfer' && newToAccountId) {
-      await db.runAsync(
-        'UPDATE accounts SET balance = ROUND(COALESCE(balance, 0) + ?, 2) WHERE id = ?',
-        [newAmount, newToAccountId]
-      );
+      await adjustAccountBalance(db, newToAccountId, newAmount, mutationTimestamp);
     }
 
     // 4. Update the transaction row itself
@@ -648,18 +670,7 @@ export async function updateTransaction(
     }
   };
 
-  if (typeof db.withTransactionAsync === 'function') {
-    await db.withTransactionAsync(executeUpdate);
-  } else {
-    await db.execAsync('BEGIN TRANSACTION');
-    try {
-      await executeUpdate();
-      await db.execAsync('COMMIT');
-    } catch (error) {
-      await db.execAsync('ROLLBACK');
-      throw error;
-    }
-  }
+  await runInSerializedTransaction(db, executeUpdate);
 
   await resyncRevertedBills(revertedBills);
 
@@ -686,22 +697,17 @@ export async function deleteTransaction(id: string): Promise<void> {
     if (!tx) return;
 
     // 1. Atomically revert transaction's effect on accounts
+    const mutationTimestamp = new Date().toISOString();
     let balanceRevert = 0;
     if (tx.type === 'income') balanceRevert = -tx.amount;
     else if (tx.type === 'expense' || tx.type === 'transfer') balanceRevert = tx.amount;
 
     if (balanceRevert !== 0) {
-      await db.runAsync(
-        'UPDATE accounts SET balance = ROUND(COALESCE(balance, 0) + ?, 2) WHERE id = ?',
-        [balanceRevert, tx.account_id]
-      );
+      await adjustAccountBalance(db, tx.account_id, balanceRevert, mutationTimestamp);
     }
 
     if (tx.type === 'transfer' && tx.to_account_id) {
-      await db.runAsync(
-        'UPDATE accounts SET balance = ROUND(COALESCE(balance, 0) - ?, 2) WHERE id = ?',
-        [tx.amount, tx.to_account_id]
-      );
+      await adjustAccountBalance(db, tx.to_account_id, -tx.amount, mutationTimestamp);
     }
 
     // 2. Sync with goal contributions if this transaction is linked
@@ -738,18 +744,7 @@ export async function deleteTransaction(id: string): Promise<void> {
     await db.runAsync('DELETE FROM transactions WHERE id = ?', [id]);
   };
 
-  if (typeof db.withTransactionAsync === 'function') {
-    await db.withTransactionAsync(executeDelete);
-  } else {
-    await db.execAsync('BEGIN TRANSACTION');
-    try {
-      await executeDelete();
-      await db.execAsync('COMMIT');
-    } catch (error) {
-      await db.execAsync('ROLLBACK');
-      throw error;
-    }
-  }
+  await runInSerializedTransaction(db, executeDelete);
 
   await resyncRevertedBills(revertedBills);
 }
@@ -1078,18 +1073,15 @@ export async function getAccountHistory(
   return history;
 }
 
-export async function findManualMatch(
+async function queryBasicManualMatches(
+  db: ReturnType<typeof getDatabase>,
   accountId: string,
   amount: number,
   type: TransactionType,
-  timestampMs: number,
-  windowHours: number = 24
-): Promise<TransactionWithAccount | null> {
-  const db = getDatabase();
-  const windowStart = new Date(timestampMs - windowHours * 60 * 60 * 1000).toISOString();
-  const windowEnd = new Date(timestampMs + 6 * 60 * 60 * 1000).toISOString();
-
-  const rows = await db.getAllAsync<TransactionRow>(
+  windowStart: string,
+  windowEnd: string
+): Promise<TransactionRow[]> {
+  return db.getAllAsync<TransactionRow>(
     `SELECT t.*, a.name as account_name, ta.name as to_account_name
      FROM transactions t
      LEFT JOIN accounts a ON t.account_id = a.id
@@ -1106,6 +1098,71 @@ export async function findManualMatch(
      LIMIT 10`,
     [accountId, amount, type, windowStart, windowEnd, windowStart, windowEnd]
   );
+}
+
+export async function findManualMatch(
+  accountId: string,
+  amount: number,
+  type: TransactionType,
+  timestampMs: number,
+  windowHours: number = 24
+): Promise<TransactionWithAccount | null> {
+  const db = getDatabase();
+  const windowStart = new Date(timestampMs - windowHours * 60 * 60 * 1000).toISOString();
+  const windowEnd = new Date(timestampMs + 6 * 60 * 60 * 1000).toISOString();
+
+  let rows: TransactionRow[] = [];
+  if (type === 'expense' || type === 'income') {
+    const parsedDirection = type === 'expense' ? 'DEBIT' : 'CREDIT';
+    const transferAccountCol = type === 'expense' ? 't.account_id' : 't.to_account_id';
+    try {
+      rows = await db.getAllAsync<TransactionRow>(
+        `SELECT t.*, a.name as account_name, ta.name as to_account_name
+         FROM transactions t
+         LEFT JOIN accounts a ON t.account_id = a.id
+         LEFT JOIN accounts ta ON t.to_account_id = ta.id
+         WHERE ABS(t.amount - ?) <= 0.01
+           AND (
+             t.date BETWEEN ? AND ?
+             OR date(t.date) BETWEEN date(?) AND date(?)
+           )
+           AND (
+             (t.account_id = ? AND t.type = ? AND (t.source = 'MANUAL' OR t.status = 'PENDING_MATCH'))
+             OR (
+               ${transferAccountCol} = ?
+               AND t.type = 'transfer'
+               AND NOT EXISTS (
+                 SELECT 1 FROM parsed_transactions pt
+                 WHERE pt.transaction_id = t.id AND pt.type = ?
+               )
+               AND (
+                 t.source = 'MANUAL'
+                 OR t.status = 'PENDING_MATCH'
+                 OR COALESCE(t.note, '') != 'Auto-paired account transfer'
+               )
+             )
+           )
+         ORDER BY CASE WHEN t.type = ? THEN 0 ELSE 1 END, t.date DESC
+         LIMIT 10`,
+        [
+          amount,
+          windowStart,
+          windowEnd,
+          windowStart,
+          windowEnd,
+          accountId,
+          type,
+          accountId,
+          parsedDirection,
+          type,
+        ]
+      );
+    } catch {
+      rows = await queryBasicManualMatches(db, accountId, amount, type, windowStart, windowEnd);
+    }
+  } else {
+    rows = await queryBasicManualMatches(db, accountId, amount, type, windowStart, windowEnd);
+  }
 
   if (rows.length === 0) return null;
 
@@ -1137,14 +1194,27 @@ export async function mergeManualWithSmsTransaction(
   const existingTx = await getTransactionById(manualTxId);
   if (!existingTx) return;
 
-  const shouldEnrichMerchant =
-    smsData.merchant &&
-    (!existingTx.merchant ||
-      existingTx.merchant.trim() === '' ||
-      existingTx.merchant.toLowerCase() === existingTx.category.toLowerCase());
+  const trimmedMerchant = existingTx.merchant?.trim() || '';
+  const isGenericTransferLabel =
+    existingTx.type === 'transfer' &&
+    (!trimmedMerchant || trimmedMerchant.toLowerCase() === 'transfer');
 
-  const sets = ["source = 'SMS'", "status = 'VERIFIED'", 'sms_id = ?', 'parsed_tx_id = ?'];
-  const params: any[] = [smsData.smsId, smsData.parsedTxId];
+  const shouldEnrichMerchant =
+    Boolean(smsData.merchant?.trim()) &&
+    (existingTx.type === 'transfer'
+      ? isGenericTransferLabel
+      : !trimmedMerchant || trimmedMerchant.toLowerCase() === existingTx.category.toLowerCase());
+
+  const sets =
+    existingTx.type === 'transfer'
+      ? [
+          "source = 'SMS'",
+          "status = 'VERIFIED'",
+          'sms_id = COALESCE(sms_id, ?)',
+          'parsed_tx_id = COALESCE(parsed_tx_id, ?)',
+        ]
+      : ["source = 'SMS'", "status = 'VERIFIED'", 'sms_id = ?', 'parsed_tx_id = ?'];
+  const params: string[] = [smsData.smsId, smsData.parsedTxId];
 
   if (smsData.date) {
     if (!existingTx.date.includes('T')) {

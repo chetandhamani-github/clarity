@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import {
   View,
   StyleSheet,
@@ -13,7 +13,7 @@ import { Text, Header, DetailSkeleton, SkeletonCircle, SkeletonText, renderChart
 import { typography, useTheme, ThemeColors } from '@/theme';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useSafeInsets } from '@/hooks/use-safe-insets';
-import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import { useAccount, useClearAccountData, useDeleteAccount, useSetPrimaryAccount } from '@/hooks/use-accounts';
 import { usePaginatedTransactions, useAccountHistory } from '@/hooks/use-transactions';
 import { useAccountReconciliation, useCreateAdjustmentEntry } from '@/hooks/use-reconciliation';
@@ -37,14 +37,25 @@ export default function AccountDetailsScreen() {
   const router = useRouter();
   const { accountId } = useLocalSearchParams<{ accountId: string }>();
 
-  const { account, isLoading } = useAccount(accountId);
+  const { account, isLoading, refetch: refetchAccount } = useAccount(accountId);
   const {
     transactions,
     totalCount,
     isLoading: isTxLoading,
+    refetch: refetchTransactions,
   } = usePaginatedTransactions({ accountId }, 5, Boolean(accountId));
-  const { history } = useAccountHistory(accountId, 30);
-  const { reconciliation } = useAccountReconciliation(accountId);
+  const { history, refetch: refetchHistory } = useAccountHistory(accountId, 30);
+  const { reconciliation, refetch: refetchReconciliation } = useAccountReconciliation(accountId);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!accountId) return;
+      refetchAccount();
+      refetchTransactions();
+      refetchHistory();
+      refetchReconciliation();
+    }, [accountId, refetchAccount, refetchTransactions, refetchHistory, refetchReconciliation])
+  );
   const { mutate: createAdjustment, isPending: isAdjusting } = useCreateAdjustmentEntry();
   const { mutate: clearAccountData, isPending: isClearingData } = useClearAccountData();
   const { mutate: deleteAccount, isPending: isDeleting } = useDeleteAccount();

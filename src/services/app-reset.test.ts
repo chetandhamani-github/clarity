@@ -57,6 +57,8 @@ describe('resetEntireAppData', () => {
   it('resets all local data, files, notifications, stores, and caches while keeping install id and security/cloud locks', async () => {
     // Setup state
     mmkv.set('clarity_device_installation_id', 'test-install-uuid-1234');
+    mmkv.set('clarity_device_persistent_key', 'a'.repeat(64));
+    mmkv.set('clarity_anonymous_user_id', 'anon-user-uuid-5678');
     mmkv.set('clarity_last_sms_sync_timestamp', '1700000000000');
     mmkv.set('bills-storage', JSON.stringify({ bills: [{ id: '1' }] }));
 
@@ -136,8 +138,10 @@ describe('resetEntireAppData', () => {
     expect(clearCustomRulesSpy).toHaveBeenCalled();
     expect(clearBridgeSpy).toHaveBeenCalled();
 
-    // Verify MMKV: installationId preserved, sync timestamps & cache wiped
+    // Verify MMKV: installation/device/anonymous identities preserved, sync timestamps & cache wiped
     expect(mmkv.getString('clarity_device_installation_id')).toBe('test-install-uuid-1234');
+    expect(mmkv.getString('clarity_device_persistent_key')).toBe('a'.repeat(64));
+    expect(mmkv.getString('clarity_anonymous_user_id')).toBe('anon-user-uuid-5678');
     expect(mmkv.getString('clarity_last_sms_sync_timestamp')).toBeUndefined();
     expect(mmkv.getString('bills-storage')).toBeUndefined();
 

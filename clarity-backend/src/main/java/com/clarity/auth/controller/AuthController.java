@@ -22,8 +22,17 @@ public class AuthController {
 
     @PostMapping("/google")
     @Operation(summary = "Authenticate with Google", description = "Verifies Google ID token, registers or logs in user, and returns session token")
-    public ResponseEntity<AuthResponse> authenticateWithGoogle(@Valid @RequestBody GoogleAuthRequest request) {
-        AuthResponse response = authService.authenticateWithGoogle(request);
+    public ResponseEntity<AuthResponse> authenticateWithGoogle(
+            @RequestHeader(value = "X-Installation-Id", required = false) String installationId,
+            @RequestHeader(value = "X-Device-Key", required = false) String deviceKey,
+            @Valid @RequestBody GoogleAuthRequest request) {
+        boolean hasDeviceHints = (installationId != null && !installationId.isBlank())
+                || (deviceKey != null && !deviceKey.isBlank())
+                || (request.getDeviceKey() != null && !request.getDeviceKey().isBlank())
+                || (request.getAnonymousUserId() != null && !request.getAnonymousUserId().isBlank());
+        AuthResponse response = hasDeviceHints
+                ? authService.authenticateWithGoogle(request, installationId, deviceKey)
+                : authService.authenticateWithGoogle(request);
         return ResponseEntity.ok(response);
     }
 

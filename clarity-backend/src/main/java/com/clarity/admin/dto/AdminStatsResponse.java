@@ -7,6 +7,9 @@ import lombok.Data;
 @Builder
 public class AdminStatsResponse {
     private long totalDevices;
+    private long totalInstallations;
+    private long uniqueUsers;
+    private long authenticatedDevices;
     private long activeDevicesLast7Days;
     private boolean maintenanceMode;
     private String minAppVersion;

@@ -29,6 +29,7 @@ public class ApiProtectionInterceptor implements HandlerInterceptor {
     private static final int SPLITWISE_LIMIT_PER_MIN = 60;
     private static final int MAX_BUCKET_ENTRIES = 10_000;
     private static final Pattern INSTALLATION_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{8,128}$");
+    private static final Pattern DEVICE_KEY_PATTERN = Pattern.compile("^[A-Za-z0-9._:-]{16,128}$");
 
     private final ObjectProvider<DeviceRepository> deviceRepositoryProvider;
     private final ObjectProvider<UserRepository> userRepositoryProvider;
@@ -52,6 +53,7 @@ public class ApiProtectionInterceptor implements HandlerInterceptor {
 
         String path = request.getRequestURI();
         String installationId = trimToNull(request.getHeader("X-Installation-Id"));
+        String deviceKey = trimToNull(request.getHeader("X-Device-Key"));
         String authHeader = trimToNull(request.getHeader("Authorization"));
 
         if (requireClientIdentity && (path.startsWith("/api/v1/ai") || path.startsWith("/api/v1/splitwise"))) {
@@ -60,17 +62,24 @@ public class ApiProtectionInterceptor implements HandlerInterceptor {
             }
 
             boolean hasValidInstall = isValidInstallationId(installationId);
+            boolean hasValidDeviceKey = isValidDeviceKey(deviceKey);
             boolean hasValidAuth = authHeader != null;
 
             if (!hasValidInstall && !hasValidAuth) {
                 throw new ApiException("Missing or invalid client credentials", HttpStatus.UNAUTHORIZED);
             }
 
-            if (hasValidInstall) {
-                DeviceRepository deviceRepository = deviceRepositoryProvider.getIfAvailable();
-                if (deviceRepository != null) {
+            DeviceRepository deviceRepository = deviceRepositoryProvider.getIfAvailable();
+            if (deviceRepository != null) {
+                if (hasValidInstall) {
                     Optional<Device> deviceOpt = deviceRepository.findByInstallationId(installationId);
                     if (deviceOpt.isPresent() && deviceOpt.get().getStatus() == DeviceStatus.BLOCKED) {
+                        throw new ApiException("Device access has been suspended", HttpStatus.FORBIDDEN);
+                    }
+                }
+                if (hasValidDeviceKey) {
+                    Optional<Device> deviceByKeyOpt = deviceRepository.findByDeviceKey(deviceKey);
+                    if (deviceByKeyOpt.isPresent() && deviceByKeyOpt.get().getStatus() == DeviceStatus.BLOCKED) {
                         throw new ApiException("Device access has been suspended", HttpStatus.FORBIDDEN);
                     }
                 }
@@ -92,9 +101,11 @@ public class ApiProtectionInterceptor implements HandlerInterceptor {
             return true;
         }
 
-        String clientKey = installationId != null
-                ? "inst:" + installationId
-                : (authHeader != null ? "auth:" + authHeader.hashCode() : "ip:" + resolveClientIp(request));
+        String clientKey = isValidDeviceKey(deviceKey)
+                ? "dev:" + deviceKey
+                : (installationId != null
+                        ? "inst:" + installationId
+                        : (authHeader != null ? "auth:" + authHeader.hashCode() : "ip:" + resolveClientIp(request)));
 
         if (!allowRequest(group + ":" + clientKey, limit)) {
             response.setHeader("Retry-After", "60");
@@ -180,6 +191,10 @@ public class ApiProtectionInterceptor implements HandlerInterceptor {
 
     private static boolean isValidInstallationId(String installationId) {
         return installationId != null && INSTALLATION_ID_PATTERN.matcher(installationId).matches();
+    }
+
+    private static boolean isValidDeviceKey(String deviceKey) {
+        return deviceKey != null && DEVICE_KEY_PATTERN.matcher(deviceKey).matches();
     }
 
     private static String trimToNull(String value) {

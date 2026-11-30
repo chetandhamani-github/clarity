@@ -1,7 +1,9 @@
 import {
   buildStartMidEndLabels,
+  computeChartPointDelta,
   normalizeLineChartValues,
   padChartHistory,
+  resolveChartPointIndexFromX,
 } from './chart-utils';
 
 describe('chart-utils', () => {
@@ -113,6 +115,49 @@ describe('chart-utils', () => {
         '11/26',
         '11/26',
       ]);
+    });
+  });
+
+  describe('resolveChartPointIndexFromX', () => {
+    it('clamps to boundaries and maps middle points proportionally with sideInset', () => {
+      expect(resolveChartPointIndexFromX(-10, 300, 30, 8)).toBe(0);
+      expect(resolveChartPointIndexFromX(8, 300, 30, 8)).toBe(0);
+      expect(resolveChartPointIndexFromX(292, 300, 30, 8)).toBe(29);
+      expect(resolveChartPointIndexFromX(350, 300, 30, 8)).toBe(29);
+      expect(resolveChartPointIndexFromX(150, 300, 30, 8)).toBe(15);
+    });
+
+    it('returns 0 for single-point or invalid chart dimensions', () => {
+      expect(resolveChartPointIndexFromX(100, 300, 1, 8)).toBe(0);
+      expect(resolveChartPointIndexFromX(100, 10, 10, 8)).toBe(0);
+    });
+  });
+
+  describe('computeChartPointDelta', () => {
+    it('computes positive, negative, and zero-baseline deltas accurately', () => {
+      expect(computeChartPointDelta(1250, 1000)).toEqual({
+        amountDelta: 250,
+        percentDelta: 25,
+        isPositive: true,
+      });
+
+      expect(computeChartPointDelta(800, 1000)).toEqual({
+        amountDelta: -200,
+        percentDelta: -20,
+        isPositive: false,
+      });
+
+      expect(computeChartPointDelta(-2000, -5000)).toEqual({
+        amountDelta: 3000,
+        percentDelta: 60,
+        isPositive: true,
+      });
+
+      expect(computeChartPointDelta(500, 0)).toEqual({
+        amountDelta: 500,
+        percentDelta: 100,
+        isPositive: true,
+      });
     });
   });
 });

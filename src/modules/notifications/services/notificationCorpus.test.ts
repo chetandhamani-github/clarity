@@ -353,4 +353,38 @@ describe('Notification parsing corpus (end-to-end)', () => {
       expect(second.transaction.isDuplicate).toBe(true);
     }
   });
+
+  it('deduplicates GPay contact name alert with delayed bank phone-VPA alert', async () => {
+    const first = await NotificationParsingService.parseTransactionCandidate(
+      {
+        id: 'notif_gpay_p2p_1',
+        packageName: 'com.google.android.apps.nbu.paisa.user',
+        appName: 'Google Pay',
+        title: 'Ramesh Kumar',
+        text: 'You paid ₹750',
+        postTime: 1732000000000,
+      },
+      { checkDatabaseDuplicates: false }
+    );
+    expect(first.type).toBe('PARSED');
+    if (first.type === 'PARSED') {
+      expect(first.transaction.isDuplicate).toBe(false);
+    }
+
+    const second = await NotificationParsingService.parseTransactionCandidate(
+      {
+        id: 'notif_hdfc_p2p_2',
+        packageName: 'com.snapwork.hdfc',
+        appName: 'HDFC Bank',
+        title: 'HDFC Bank Alert',
+        text: 'Rs.750.00 debited from A/c XX1234 to VPA 9876543210@paytm (UPI Ref 512345678901)',
+        postTime: 1732000000000 + 7 * 60 * 1000,
+      },
+      { checkDatabaseDuplicates: false }
+    );
+    expect(second.type).toBe('PARSED');
+    if (second.type === 'PARSED') {
+      expect(second.transaction.isDuplicate).toBe(true);
+    }
+  });
 });

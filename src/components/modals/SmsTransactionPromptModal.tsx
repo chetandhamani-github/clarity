@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   StyleSheet,
@@ -44,12 +44,26 @@ export function SmsTransactionPromptModal({ visible, onDismiss }: Props) {
   const [accountOverrides, setAccountOverrides] = useState<Record<string, string>>({});
   const [pickingAccountForTxId, setPickingAccountForTxId] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
+  const knownTxIdsRef = useRef<Set<string>>(new Set());
+  const isSubmittingRef = useRef(false);
 
-  // Initialize selectedIds and prune stale overrides whenever pendingTransactions changes
+  // Select newly arrived items, preserve user deselections for existing items, and prune stale entries
   useEffect(() => {
     if (pendingTransactions && pendingTransactions.length > 0) {
       const validIds = new Set(pendingTransactions.map((tx) => tx.id));
-      setSelectedIds(validIds);
+      const knownIds = knownTxIdsRef.current;
+
+      setSelectedIds((prev) => {
+        const next = new Set<string>();
+        for (const tx of pendingTransactions) {
+          if (!knownIds.has(tx.id) || prev.has(tx.id)) {
+            next.add(tx.id);
+          }
+        }
+        return next;
+      });
+      knownTxIdsRef.current = validIds;
+
       setAccountOverrides((prev) => {
         const next: Record<string, string> = {};
         for (const [txId, accId] of Object.entries(prev)) {
@@ -61,6 +75,7 @@ export function SmsTransactionPromptModal({ visible, onDismiss }: Props) {
       });
       setPickingAccountForTxId((prev) => (prev && validIds.has(prev) ? prev : null));
     } else {
+      knownTxIdsRef.current = new Set();
       setSelectedIds(new Set());
       setAccountOverrides({});
       setPickingAccountForTxId(null);
@@ -124,31 +139,37 @@ export function SmsTransactionPromptModal({ visible, onDismiss }: Props) {
   };
 
   const handleFetch = async () => {
+    if (isSubmittingRef.current || isProcessing) return;
     if (selectedCount === 0) {
       showToast('Please select at least one transaction to fetch.', 'info');
       return;
     }
 
+    isSubmittingRef.current = true;
     setIsProcessing(true);
     try {
       const importedCount = await importPendingTransactions(
         Array.from(selectedIds),
         accountOverrides
       );
+
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['transactions'] }),
+        queryClient.invalidateQueries({ queryKey: ['accounts'] }),
+        queryClient.invalidateQueries({ queryKey: ['reconciliation'] }),
+        queryClient.invalidateQueries({ queryKey: ['totals'] }),
+        queryClient.invalidateQueries({ queryKey: ['cashflow'] }),
+        queryClient.invalidateQueries({ queryKey: ['safeToSpend'] }),
+        queryClient.invalidateQueries({ queryKey: ['categorySpending'] }),
+        queryClient.invalidateQueries({ queryKey: ['budgetPlan'] }),
+        queryClient.invalidateQueries({ queryKey: ['goals'] }),
+      ]);
+      invalidateAnalyticsAndHealthQueries(queryClient);
+
       if (importedCount === 0) {
         showToast('Could not import selected transactions. Please try again.', 'error');
         return;
       }
-
-      await queryClient.invalidateQueries({ queryKey: ['transactions'] });
-      await queryClient.invalidateQueries({ queryKey: ['accounts'] });
-      await queryClient.invalidateQueries({ queryKey: ['totals'] });
-      await queryClient.invalidateQueries({ queryKey: ['cashflow'] });
-      await queryClient.invalidateQueries({ queryKey: ['safeToSpend'] });
-      await queryClient.invalidateQueries({ queryKey: ['categorySpending'] });
-      await queryClient.invalidateQueries({ queryKey: ['budgetPlan'] });
-      await queryClient.invalidateQueries({ queryKey: ['goals'] });
-      invalidateAnalyticsAndHealthQueries(queryClient);
 
       showToast(
         `${importedCount} transaction${importedCount === 1 ? '' : 's'} fetched successfully!`,
@@ -159,11 +180,14 @@ export function SmsTransactionPromptModal({ visible, onDismiss }: Props) {
       const msg = err instanceof Error ? err.message : 'Failed to import transactions';
       showToast(msg, 'error');
     } finally {
+      isSubmittingRef.current = false;
       setIsProcessing(false);
     }
   };
 
   const handleDeny = async () => {
+    if (isSubmittingRef.current || isProcessing) return;
+    isSubmittingRef.current = true;
     setIsProcessing(true);
     try {
       await dismissPendingTransactions();
@@ -172,6 +196,7 @@ export function SmsTransactionPromptModal({ visible, onDismiss }: Props) {
     } catch {
       onDismiss();
     } finally {
+      isSubmittingRef.current = false;
       setIsProcessing(false);
     }
   };

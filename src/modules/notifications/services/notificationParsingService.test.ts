@@ -314,4 +314,50 @@ describe('NotificationParsingService', () => {
     expect(SmsDao.saveReviewQueueBatch).not.toHaveBeenCalled();
     expect(SmsDao.saveParsedTransactionsBatch).not.toHaveBeenCalled();
   });
+
+  it('defers modal prompt sync during batch draining when deferPromptSync is true', async () => {
+    (NotificationBillExtractor.extractBill as jest.Mock).mockReturnValue(null);
+
+    const result = await NotificationParsingService.processNotification(
+      sampleTransactionNotification,
+      { deferPromptSync: true }
+    );
+
+    expect(result.type).toBe('TRANSACTION');
+    expect(SmsDao.saveParsedTransactionsBatch).toHaveBeenCalledTimes(1);
+    expect(mockSetPendingTransactions).not.toHaveBeenCalled();
+    expect(mockOpenTransactionPrompt).not.toHaveBeenCalled();
+  });
+
+  it('deduplicates same-bank updated alerts lacking merchant or reference number', async () => {
+    (NotificationBillExtractor.extractBill as jest.Mock).mockReturnValue(null);
+
+    const first = await NotificationParsingService.processNotification({
+      id: 'notif_hdfc_update_1',
+      packageName: 'com.snapwork.hdfc',
+      appName: 'HDFC Bank',
+      title: 'Debit Alert',
+      text: 'Rs. 500.00 debited from A/c XX1234',
+      postTime: 1732000000000,
+    });
+
+    const second = await NotificationParsingService.processNotification({
+      id: 'notif_hdfc_update_2',
+      packageName: 'com.snapwork.hdfc',
+      appName: 'HDFC Bank',
+      title: 'Debit Alert',
+      text: 'Rs. 500.00 debited from A/c XX1234 to Swiggy',
+      postTime: 1732000010000,
+    });
+
+    expect(first.type).toBe('TRANSACTION');
+    if (first.type === 'TRANSACTION') {
+      expect(first.isDuplicate).toBe(false);
+    }
+    expect(second.type).toBe('TRANSACTION');
+    if (second.type === 'TRANSACTION') {
+      expect(second.isDuplicate).toBe(true);
+    }
+    expect(NotificationLedgerService.enrichDuplicateTransaction).toHaveBeenCalledTimes(1);
+  });
 });

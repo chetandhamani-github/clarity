@@ -21,9 +21,8 @@ import { useAppStore } from '@/store/use-app-store';
 import { useCopilotStore } from '@/store/use-copilot-store';
 import { useNotificationStore } from '@/store/useNotificationStore';
 import { useSmsStore } from '@/store/useSmsStore';
+import { getPreservedIdentityStorageKeys } from '@/utils/installationId';
 import type { QueryClient } from '@tanstack/react-query';
-
-const INSTALLATION_ID_STORAGE_KEY = 'clarity_device_installation_id';
 
 let resetInFlight: Promise<void> | null = null;
 
@@ -82,11 +81,13 @@ async function executeResetEntireAppData(queryClient?: QueryClient): Promise<voi
     LocalCategorizerEngine.clearCustomRules();
     await NativeNotificationListenerAdapter.clearBridgeState().catch(() => false);
 
-    // 6. Wipe MMKV storage while preserving installation id
-    const installationId = mmkv.getString(INSTALLATION_ID_STORAGE_KEY);
+    // 6. Wipe MMKV storage while preserving installation and device/user identity keys
+    const preservedIdentityEntries = getPreservedIdentityStorageKeys()
+      .map((key) => [key, mmkv.getString(key)] as const)
+      .filter((entry): entry is readonly [string, string] => Boolean(entry[1]));
     mmkv.clearAll();
-    if (installationId) {
-      mmkv.set(INSTALLATION_ID_STORAGE_KEY, installationId);
+    for (const [key, value] of preservedIdentityEntries) {
+      mmkv.set(key, value);
     }
 
     // 7. Reset in-memory Zustand stores

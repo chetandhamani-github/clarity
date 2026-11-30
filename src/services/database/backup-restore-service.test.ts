@@ -202,6 +202,30 @@ describe('backup-restore-service', () => {
       expect(snapshot.data.sms_messages).toHaveLength(1);
       expect(snapshot.data.preferences).toBeDefined();
       expect(snapshot.checksum).toBeDefined();
+      expect(snapshot.anonymousUserId).toBeTruthy();
+    });
+
+    it('restores anonymousUserId from backup snapshot for cross-device continuity', async () => {
+      const payload: ClarityBackupPayload = {
+        version: 1,
+        appName: 'Clarity',
+        exportedAt: '2026-11-30T10:00:00.000Z',
+        anonymousUserId: 'restored-anon-id-9876',
+        data: {
+          accounts: [],
+          transactions: [],
+          goals: [],
+          goal_contributions: [],
+          budget_plans: [],
+          budget_categories: [],
+          recurring_transactions: [],
+          notifications: [],
+        },
+      };
+
+      await restoreDatabaseFromSnapshot(payload);
+
+      expect(mmkv.getString('clarity_anonymous_user_id')).toBe('restored-anon-id-9876');
     });
 
     it('restores snapshot safely normalizing camelCase fields, constraints, and MMKV cursor', async () => {
