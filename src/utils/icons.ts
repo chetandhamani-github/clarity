@@ -1,4 +1,5 @@
 import type { MaterialIcons } from '@expo/vector-icons';
+import { getCanonicalCategoryIcon } from '@/constants/categories';
 
 type IconName = keyof typeof MaterialIcons.glyphMap;
 
@@ -56,7 +57,7 @@ export function getCategoryIcon(category?: string): IconName {
   const cached = CATEGORY_ICON_CACHE.get(key);
   if (cached) return cached;
 
-  let resolved: IconName | undefined = CATEGORY_ICON_MAP[key];
+  let resolved: IconName | undefined = getCanonicalCategoryIcon(category) ?? CATEGORY_ICON_MAP[key];
   if (!resolved) {
     for (const [mapKey, icon] of CATEGORY_ICON_ENTRIES) {
       if (key.includes(mapKey)) {

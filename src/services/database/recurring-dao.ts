@@ -103,6 +103,10 @@ export async function createRecurringTransaction(
     ]
   );
 
+  import('@/modules/reminders/services/ReminderScheduler')
+    .then(({ ReminderScheduler }) => ReminderScheduler.syncAll())
+    .catch(() => {});
+
   return {
     id,
     ...data,
@@ -139,6 +143,9 @@ export async function getAllRecurringTransactions(): Promise<RecurringTransactio
 export async function deleteRecurringTransaction(id: string): Promise<void> {
   const db = getDatabase();
   await db.runAsync('DELETE FROM recurring_transactions WHERE id = ?', [id]);
+  import('@/modules/reminders/services/ReminderScheduler')
+    .then(({ ReminderScheduler }) => ReminderScheduler.syncAll())
+    .catch(() => {});
 }
 
 export async function toggleRecurringTransactionActive(
@@ -150,6 +157,9 @@ export async function toggleRecurringTransactionActive(
     isActive ? 1 : 0,
     id,
   ]);
+  import('@/modules/reminders/services/ReminderScheduler')
+    .then(({ ReminderScheduler }) => ReminderScheduler.syncAll())
+    .catch(() => {});
 }
 
 export { calculateNextDate } from '@/utils/date';

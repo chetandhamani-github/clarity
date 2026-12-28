@@ -1,5 +1,10 @@
 import { VoiceTransactionModal } from '@/components/modals/VoiceTransactionModal';
 import { DatePickerModal, Header, SkeletonBox, Text, useAlert, useToast } from '@/components/ui';
+import {
+  getCanonicalCategoriesByKind,
+  normalizeCategoryName,
+  resolveCategoryKind,
+} from '@/constants/categories';
 import { useAccounts } from '@/hooks/use-accounts';
 import { useCategories } from '@/hooks/use-budget';
 import { useSafeInsets } from '@/hooks/use-safe-insets';
@@ -55,22 +60,8 @@ import {
 } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-aware-scroll-view';
 
-const CATEGORIES = [
-  'Groceries',
-  'Dining',
-  'Rent',
-  'Utilities',
-  'Transport',
-  'Health',
-  'Shopping',
-  'Entertainment',
-  'Subscriptions',
-  'Travel',
-  'Salary',
-  'Transfer',
-  'Personal',
-  'Other',
-];
+const DEFAULT_EXPENSE_CATEGORY = 'Groceries';
+const DEFAULT_INCOME_CATEGORY = 'Salary';
 
 export default function AddTransactionScreen() {
   const { colors } = useTheme();
@@ -105,25 +96,35 @@ export default function AddTransactionScreen() {
   const { mutate: createRecurring, isPending: isCreatingRecurring } =
     useCreateRecurringTransaction();
 
-  const allCategories = useMemo(() => {
-    const names = new Set(CATEGORIES);
-    if (dbCategories) {
-      dbCategories.forEach((c) => names.add(c.name));
-    }
-    return Array.from(names);
-  }, [dbCategories]);
-
   const isPending = isCreating || isUpdating || isDeleting || isCreatingRecurring;
   const paramsInitializedSignatureRef = React.useRef<string | null>(null);
 
   const [type, setType] = useState<TransactionType>(params.type || 'expense');
   const [amountStr, setAmountStr] = useState(params.amount || '');
   const [merchant, setMerchant] = useState(params.merchant || '');
-  const [category, setCategory] = useState(
-    params.category
-      ? CATEGORIES.find((c) => c.toLowerCase() === params.category?.toLowerCase()) || params.category
-      : CATEGORIES[0]
-  );
+  const [category, setCategory] = useState(() => {
+    const initialType = params.type || 'expense';
+    if (params.category) {
+      return normalizeCategoryName(params.category, initialType);
+    }
+    return initialType === 'income' ? DEFAULT_INCOME_CATEGORY : DEFAULT_EXPENSE_CATEGORY;
+  });
+
+  const allCategories = useMemo(() => {
+    const targetKind = type === 'income' ? 'income' : 'expense';
+    const filteredDb = (dbCategories ?? [])
+      .filter((c) => resolveCategoryKind(c.name, c.kind) === targetKind)
+      .map((c) => c.name);
+    const names = new Set<string>(
+      filteredDb.length > 0
+        ? filteredDb
+        : getCanonicalCategoriesByKind(targetKind).map((c) => c.name)
+    );
+    if (type !== 'transfer' && category && resolveCategoryKind(category) === targetKind) {
+      names.add(category);
+    }
+    return Array.from(names);
+  }, [dbCategories, type, category]);
   const [date, setDate] = useState(() =>
     params.date ? getTransactionDay(params.date) ?? '' : formatLocalDate()
   );
@@ -141,8 +142,8 @@ export default function AddTransactionScreen() {
   // Split Category states
   const [isSplitMode, setIsSplitMode] = useState(false);
   const [splitItems, setSplitItems] = useState<{ category: string; amount: string }[]>([
-    { category: CATEGORIES[0], amount: '' },
-    { category: CATEGORIES[1], amount: '' },
+    { category: 'Groceries', amount: '' },
+    { category: 'Food & Dining', amount: '' },
   ]);
   const [activeSplitCategoryIndex, setActiveSplitCategoryIndex] = useState<number | null>(null);
 
@@ -226,14 +227,11 @@ export default function AddTransactionScreen() {
     if (parsed.merchant) {
       setMerchant(parsed.merchant);
     }
-    if (parsed.category) {
-      const matched = CATEGORIES.find(
-        (c) => c.toLowerCase() === parsed.category.toLowerCase()
-      );
-      setCategory(matched || parsed.category);
-    }
     if (parsed.type) {
       setType(parsed.type);
+    }
+    if (parsed.category) {
+      setCategory(normalizeCategoryName(parsed.category, parsed.type || type));
     }
     if (parsed.accountId) {
       setAccountId(parsed.accountId);
@@ -332,14 +330,11 @@ export default function AddTransactionScreen() {
     if (params.date) setDate(getTransactionDay(params.date) ?? '');
     if (params.amount) setAmountStr(params.amount);
     if (params.merchant) setMerchant(params.merchant);
-    if (params.category) {
-      const matched = CATEGORIES.find(
-        (c) => c.toLowerCase() === params.category?.toLowerCase()
-      );
-      setCategory(matched || params.category);
-    }
-    if (params.note) setNote(params.note);
     if (params.type) setType(params.type);
+    if (params.note) setNote(params.note);
+    if (params.category) {
+      setCategory(normalizeCategoryName(params.category, params.type));
+    }
     if (params.accountId) setAccountId(params.accountId);
     if (params.toAccountId) {
       setToAccountId(params.toAccountId);
@@ -383,6 +378,10 @@ export default function AddTransactionScreen() {
       } else if (toAccountId && toAccountId === accountId) {
         setToAccountId(null);
       }
+    } else if (nextType === 'income' && resolveCategoryKind(category) !== 'income') {
+      setCategory(DEFAULT_INCOME_CATEGORY);
+    } else if (nextType === 'expense' && resolveCategoryKind(category) !== 'expense') {
+      setCategory(DEFAULT_EXPENSE_CATEGORY);
     }
     setType(nextType);
   };
@@ -736,10 +735,7 @@ export default function AddTransactionScreen() {
           setAmountStr(scanResult.totalAmount.toString());
         }
         if (scanResult.category) {
-          const matched = CATEGORIES.find(
-            (c) => c.toLowerCase() === scanResult.category.toLowerCase()
-          );
-          setCategory(matched || scanResult.category);
+          setCategory(normalizeCategoryName(scanResult.category, 'expense'));
         }
         if (scanResult.date) {
           const cleanDate = getTransactionDay(scanResult.date);
@@ -755,7 +751,10 @@ export default function AddTransactionScreen() {
 
           if (total > 0 && validItems.length > 1) {
             const mappedSplits = validItems.map((it) => ({
-              category: it.category || scanResult.category || 'Groceries',
+              category: normalizeCategoryName(
+                it.category || scanResult.category || DEFAULT_EXPENSE_CATEGORY,
+                'expense'
+              ),
               amount: it.amount ? it.amount.toString() : '0',
             }));
 

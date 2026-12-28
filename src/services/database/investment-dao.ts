@@ -7,7 +7,7 @@ import type {
   InvestmentSubType,
   PortfolioSummary,
 } from '@/types';
-import { summarizeAccounts } from '@/utils/account-metrics';
+import { computeLiquidCash, computeNetWorth } from '@/utils/account-metrics';
 import { getDatabase } from './index';
 
 function generateId(): string {
@@ -209,10 +209,8 @@ export async function getPortfolioSummary(accounts: Account[] = []): Promise<Por
   const safeAccounts = Array.isArray(accounts) ? accounts : [];
   const holdings = await getAllInvestmentHoldings();
 
-  // Total cash from liquid accounts
-  const liquidCash = safeAccounts
-    .filter((a) => ['savings', 'current', 'wallet', 'checking'].includes(a.type))
-    .reduce((sum, a) => sum + (a.balance > 0 ? a.balance : 0), 0);
+  // Net liquid cash across bank/checking/wallet accounts (accounts for overdrafts)
+  const liquidCash = computeLiquidCash(safeAccounts);
 
   // Group holdings by asset class
   const classTotals: Record<AssetClass, { amount: number; invested: number }> = {
@@ -243,9 +241,11 @@ export async function getPortfolioSummary(accounts: Account[] = []): Promise<Por
   const gainLossPercentage =
     totalHoldingsInvested > 0 ? (unrealizedGainLoss / totalHoldingsInvested) * 100 : 0;
 
-  // Calculate comprehensive net worth across all accounts + investment holdings
-  const { netBalance: accountsNetBalance } = summarizeAccounts(safeAccounts);
-  const totalNetWorthWithInvestments = accountsNetBalance + totalHoldingsValue;
+  // Comprehensive net worth across all accounts + investment holdings (no double-counting)
+  const { netWorth: totalNetWorthWithInvestments } = computeNetWorth(
+    safeAccounts,
+    totalHoldingsValue
+  );
 
   // Build allocation items
   const allocationConfigs: {
@@ -286,6 +286,8 @@ export async function getPortfolioSummary(accounts: Account[] = []): Promise<Por
     totalPortfolioValue: Math.round(totalPortfolioValue * 100) / 100,
     totalHoldingsValue: Math.round(totalHoldingsValue * 100) / 100,
     totalInvestedAmount: Math.round(totalInvestedAmount * 100) / 100,
+    holdingsInvestedAmount: Math.round(totalHoldingsInvested * 100) / 100,
+    liquidCash: Math.round(liquidCash * 100) / 100,
     unrealizedGainLoss: Math.round(unrealizedGainLoss * 100) / 100,
     gainLossPercentage: Math.round(gainLossPercentage * 100) / 100,
     totalNetWorthWithInvestments: Math.round(totalNetWorthWithInvestments * 100) / 100,

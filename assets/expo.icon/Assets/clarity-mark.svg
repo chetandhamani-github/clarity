@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="clarityGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFECAD" />
+      <stop offset="30%" stop-color="#F7BD48" />
+      <stop offset="70%" stop-color="#E09C1E" />
+      <stop offset="100%" stop-color="#B0720A" />
+    </linearGradient>
+  </defs>
+  <g transform="translate(-10.80, 0)">
+    <path
+      d="M 646.78 697.50 A 229.29 229.29 0 1 1 646.78 326.50"
+      fill="none"
+      stroke="url(#clarityGold)"
+      stroke-width="87.00"
+      stroke-linecap="round"
+    />
+    <path
+      d="M 806.39 512.00 Q 746.67 528.84 729.83 588.56 Q 712.99 528.84 653.27 512.00 Q 712.99 495.16 729.83 435.44 Q 746.67 495.16 806.39 512.00 Z"
+      fill="url(#clarityGold)"
+    />
+  </g>
+</svg>

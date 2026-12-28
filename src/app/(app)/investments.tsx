@@ -96,6 +96,11 @@ export default function InvestmentsScreen() {
     return summary.allocations.filter((a) => a.amount > 0);
   }, [summary]);
 
+  const hasCashAllocation = useMemo(
+    () => positiveAllocations.some((a) => a.assetClass === 'cash'),
+    [positiveAllocations]
+  );
+
   const pieData = useMemo(() => {
     if (positiveAllocations.length === 0) {
       return [{ value: 100, color: colors.surfaceContainerHighest }];
@@ -179,7 +184,7 @@ export default function InvestmentsScreen() {
             <View style={styles.heroCard}>
               <View style={styles.heroHeader}>
                 <View style={styles.rowCenterGap6}>
-                  <Text style={styles.heroLabel}>TOTAL WEALTH PORTFOLIO</Text>
+                  <Text style={styles.heroLabel}>INVESTMENT HOLDINGS</Text>
                 </View>
                 {summary && summary.unrealizedGainLoss !== 0 && (
                   <View
@@ -208,7 +213,7 @@ export default function InvestmentsScreen() {
               </View>
 
               <Text style={styles.heroAmount} numberOfLines={1} adjustsFontSizeToFit>
-                {formatCurrencyPrivacy(summary?.totalPortfolioValue || 0, false, hideBalances)}
+                {formatCurrencyPrivacy(summary?.totalHoldingsValue || 0, false, hideBalances)}
               </Text>
 
               {/* Capital & Returns Breakdown Row */}
@@ -216,7 +221,12 @@ export default function InvestmentsScreen() {
                 <View style={styles.heroBreakdownCol}>
                   <Text style={styles.breakdownLabel}>Invested Capital</Text>
                   <Text style={styles.breakdownValue}>
-                    {formatCurrencyPrivacy(summary?.totalInvestedAmount || 0, false, hideBalances)}
+                    {formatCurrencyPrivacy(
+                      summary?.holdingsInvestedAmount ??
+                        Math.max(0, (summary?.totalHoldingsValue || 0) - (summary?.unrealizedGainLoss || 0)),
+                      false,
+                      hideBalances
+                    )}
                   </Text>
                 </View>
 
@@ -257,7 +267,9 @@ export default function InvestmentsScreen() {
                   <Text style={styles.allocationSubtext}>
                     {positiveAllocations.length === 0
                       ? 'No active allocations'
-                      : `Across ${positiveAllocations.length} ${positiveAllocations.length === 1 ? 'asset class' : 'asset classes'}`}
+                      : hasCashAllocation
+                        ? `Incl. cash • ${positiveAllocations.length} ${positiveAllocations.length === 1 ? 'class' : 'classes'}`
+                        : `Across ${positiveAllocations.length} ${positiveAllocations.length === 1 ? 'asset class' : 'asset classes'}`}
                   </Text>
                 </View>
 

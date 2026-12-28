@@ -14,13 +14,19 @@ describe('LocalCategorizerEngine', () => {
     ).toBe('Food & Dining');
   });
 
-  it('categorizes Uber and Ola as Transportation', () => {
+  it('categorizes Uber and Ola as Transport and flights/IRCTC as Travel', () => {
     expect(
       LocalCategorizerEngine.categorize({ merchant: 'Uber India', type: 'DEBIT' })
-    ).toBe('Transportation');
+    ).toBe('Transport');
     expect(
       LocalCategorizerEngine.categorize({ merchant: 'Ola Cabs', type: 'DEBIT' })
-    ).toBe('Transportation');
+    ).toBe('Transport');
+    expect(
+      LocalCategorizerEngine.categorize({ merchant: 'IRCTC Rail', type: 'DEBIT' })
+    ).toBe('Travel');
+    expect(
+      LocalCategorizerEngine.categorize({ merchant: 'Indigo Airlines', type: 'DEBIT' })
+    ).toBe('Travel');
   });
 
   it('categorizes Amazon and Flipkart as Shopping', () => {
@@ -91,9 +97,14 @@ describe('LocalCategorizerEngine', () => {
     ).toBe('Loans & EMI');
   });
 
-  it('prioritizes custom user rules over built-in dictionary', () => {
+  it('prioritizes custom user rules and normalizes legacy aliases', () => {
     LocalCategorizerEngine.addCustomRule('swiggy', 'Custom Personal Allowance');
-    const result = LocalCategorizerEngine.categorize({ merchant: 'Swiggy', type: 'DEBIT' });
-    expect(result).toBe('Custom Personal Allowance');
+    expect(LocalCategorizerEngine.categorize({ merchant: 'Swiggy', type: 'DEBIT' })).toBe(
+      'Custom Personal Allowance'
+    );
+    LocalCategorizerEngine.addCustomRule('cafe', 'Dining');
+    expect(LocalCategorizerEngine.categorize({ merchant: 'Third Wave Cafe', type: 'DEBIT' })).toBe(
+      'Food & Dining'
+    );
   });
 });

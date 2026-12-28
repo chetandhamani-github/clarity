@@ -31,13 +31,69 @@ public class AiServiceImpl implements AiService {
     @Value("${clarity.ai.gemini.model:gemini-flash-lite-latest}")
     private String geminiModel;
 
+    private static final String CANONICAL_EXPENSE_CATEGORIES =
+            "Groceries, Food & Dining, Housing, Bills & Utilities, Transport, Health, Shopping, Entertainment, Subscriptions, Travel, Education, Personal Care, Gifts & Donations, Loans & EMI, Cash & ATM, Investments, Savings, Other";
+    private static final String CANONICAL_INCOME_CATEGORIES =
+            "Salary, Freelance, Dividends & Interest, Refunds, Cashback, Other Income";
+
+    private static final Map<String, String> CATEGORY_ALIASES = Map.ofEntries(
+            Map.entry("dining", "Food & Dining"),
+            Map.entry("dining & food delivery", "Food & Dining"),
+            Map.entry("food", "Food & Dining"),
+            Map.entry("restaurants", "Food & Dining"),
+            Map.entry("food delivery", "Food & Dining"),
+            Map.entry("rent", "Housing"),
+            Map.entry("rent & housing", "Housing"),
+            Map.entry("mortgage", "Housing"),
+            Map.entry("utilities", "Bills & Utilities"),
+            Map.entry("electricity & bills", "Bills & Utilities"),
+            Map.entry("bills", "Bills & Utilities"),
+            Map.entry("electricity", "Bills & Utilities"),
+            Map.entry("transportation", "Transport"),
+            Map.entry("fuel & transport", "Transport"),
+            Map.entry("health & medical", "Health"),
+            Map.entry("health & fitness", "Health"),
+            Map.entry("medical", "Health"),
+            Map.entry("fitness", "Health"),
+            Map.entry("entertainment & movies", "Entertainment"),
+            Map.entry("ott & subscriptions", "Subscriptions"),
+            Map.entry("travel & outings", "Travel"),
+            Map.entry("personal", "Personal Care"),
+            Map.entry("gifts", "Gifts & Donations"),
+            Map.entry("loan & debt repayment", "Loans & EMI"),
+            Map.entry("mutual funds & sip", "Investments"),
+            Map.entry("investment", "Investments"),
+            Map.entry("emergency fund", "Savings"),
+            Map.entry("general", "Other"),
+            Map.entry("misc", "Other"),
+            Map.entry("salary / income", "Salary"),
+            Map.entry("income", "Other Income"),
+            Map.entry("refund", "Refunds")
+    );
+
+    private static String normalizeCategory(String raw, String type) {
+        if ("transfer".equalsIgnoreCase(type)) {
+            return "Transfer";
+        }
+        String fallback = "income".equalsIgnoreCase(type) ? "Other Income" : "Other";
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        String trimmed = raw.trim();
+        String lower = trimmed.toLowerCase();
+        if ("income".equalsIgnoreCase(type) && ("general".equals(lower) || "other".equals(lower))) {
+            return "Other Income";
+        }
+        return CATEGORY_ALIASES.getOrDefault(lower, trimmed);
+    }
+
     @Override
     public AiCategorizeResponse categorize(AiCategorizeRequest request) {
         String raw = request.getMerchant() != null ? request.getMerchant() : "";
         String clean = cleanMerchantName(raw);
         String lower = raw.toLowerCase();
 
-        String category = "General";
+        String category = "Other";
         String bucket = "wants";
         boolean isRecurring = false;
         double confidence = 0.85;
@@ -56,11 +112,17 @@ public class AiServiceImpl implements AiService {
             category = "Groceries";
             bucket = "needs";
             confidence = 0.92;
+        } else if (lower.contains("irctc") || lower.contains("makemytrip") || lower.contains("goibibo")
+                || lower.contains("cleartrip") || lower.contains("indigo") || lower.contains("air india")
+                || lower.contains("flight") || lower.contains("airline")) {
+            category = "Travel";
+            bucket = "wants";
+            confidence = 0.93;
         } else if (lower.contains("uber") || lower.contains("ola") || lower.contains("rapido")
                 || lower.contains("metro") || lower.contains("fuel") || lower.contains("petrol")
                 || lower.contains("diesel") || lower.contains("shell") || lower.contains("hpcl")
-                || lower.contains("bpcl") || lower.contains("ioc") || lower.contains("irctc")) {
-            category = "Transportation";
+                || lower.contains("bpcl") || lower.contains("ioc")) {
+            category = "Transport";
             bucket = "needs";
             confidence = 0.94;
         } else if (lower.contains("netflix") || lower.contains("spotify") || lower.contains("youtube")
@@ -80,7 +142,7 @@ public class AiServiceImpl implements AiService {
         } else if (lower.contains("pharma") || lower.contains("medical") || lower.contains("hospital")
                 || lower.contains("clinic") || lower.contains("apollo") || lower.contains("1mg")
                 || lower.contains("netmeds") || lower.contains("cult") || lower.contains("gym")) {
-            category = "Health & Fitness";
+            category = "Health";
             bucket = "needs";
             confidence = 0.91;
         } else if (lower.contains("amazon") || lower.contains("flipkart") || lower.contains("myntra")
@@ -96,7 +158,7 @@ public class AiServiceImpl implements AiService {
             confidence = 0.95;
         } else if (lower.contains("rent") || lower.contains("nobroker") || lower.contains("maintenance")
                 || lower.contains("mygate") || lower.contains("society")) {
-            category = "Rent & Housing";
+            category = "Housing";
             bucket = "needs";
             isRecurring = true;
             confidence = 0.95;
@@ -115,8 +177,9 @@ public class AiServiceImpl implements AiService {
     public ReceiptScanResponse scanReceipt(ReceiptScanRequest request) {
         if (hasGeminiKey() && request.getImageBase64() != null && !request.getImageBase64().isEmpty()) {
             String prompt = "Extract structured financial data from this receipt. Return ONLY valid JSON with keys: " +
-                    "merchant (string or null), date (YYYY-MM-DD or null), totalAmount (number or null), taxAmount (number or null), category (string or null), " +
-                    "items (array of objects with name, amount, category, quantity). Do not include markdown codeblocks or backticks.";
+                    "merchant (string or null), date (YYYY-MM-DD or null), totalAmount (number or null), taxAmount (number or null), " +
+                    "category (must be exactly one of: " + CANONICAL_EXPENSE_CATEGORIES + "), " +
+                    "items (array of objects with name, amount, category from the same list, quantity). Do not include markdown codeblocks or backticks.";
             String rawJson = callGemini(prompt, request.getImageBase64(), request.getMimeType());
             if (rawJson != null && !rawJson.trim().isEmpty()) {
                 try {
@@ -132,7 +195,7 @@ public class AiServiceImpl implements AiService {
                         for (JsonNode it : node.get("items")) {
                             String itemName = it.hasNonNull("name") ? it.get("name").asText("") : "";
                             double itemAmount = it.hasNonNull("amount") ? it.get("amount").asDouble(0.0) : 0.0;
-                            String itemCat = it.hasNonNull("category") ? it.get("category").asText("") : "";
+                            String itemCat = it.hasNonNull("category") ? normalizeCategory(it.get("category").asText(""), "expense") : "Other";
                             int itemQty = it.hasNonNull("quantity") ? it.get("quantity").asInt(1) : 1;
 
                             items.add(ReceiptItemDTO.builder()
@@ -156,8 +219,8 @@ public class AiServiceImpl implements AiService {
 
                     String categoryRaw = node.hasNonNull("category") ? node.get("category").asText() : "";
                     String category = (!categoryRaw.isBlank() && !categoryRaw.equalsIgnoreCase("null"))
-                            ? categoryRaw
-                            : "";
+                            ? normalizeCategory(categoryRaw, "expense")
+                            : "Other";
 
                     double totalAmount = node.hasNonNull("totalAmount") ? node.get("totalAmount").asDouble(0.0) : 0.0;
                     double taxAmount = node.hasNonNull("taxAmount") ? node.get("taxAmount").asDouble(0.0) : 0.0;
@@ -196,13 +259,24 @@ public class AiServiceImpl implements AiService {
     public AiChatResponse chat(AiChatRequest request) {
         String msg = request.getMessage() != null ? request.getMessage() : "";
         String context = request.getFinancialContextSummary() != null ? request.getFinancialContextSummary() : "";
+        String historyBlock = formatConversationHistory(request.getHistory());
 
         if (hasGeminiKey()) {
-            String prompt = "You are Clarity AI, a knowledgeable and private personal finance copilot. " +
-                    "Answer accurately, helpfully, and concisely in 2-3 sentences based on the user's financial context.\n" +
-                    "The context includes income, expenses, category spending, accounts, investments & portfolio, debts, bills, savings goals, and cashflow.\n" +
-                    "Always format monetary values cleanly using the currency symbol provided in the context (e.g. ₹, $, €, £). If the user asks about something not present in the context, politely state what is known and advise accordingly.\n\n" +
-                    "Financial Context:\n" + context + "\n\nUser Question: " + msg;
+            String prompt = "You are Clarity AI, a precise, calm, private personal finance copilot.\n" +
+                    "Rules:\n" +
+                    "- Answer concisely in 2-4 crisp sentences (or short bullets when comparing multiple items).\n" +
+                    "- Cite exact numbers and currency symbols strictly from the Financial Context below. Never invent missing figures.\n" +
+                    "- Respect these metric definitions:\n" +
+                    "  * Recorded Income = logged income transactions; Planned Income = budget plan target; Effective Income = max(Recorded, Planned).\n" +
+                    "  * Investments Only (Holdings Value) excludes bank cash; Total Net Worth = accounts net balance + holdings value; Liquid Cash nets overdrafts.\n" +
+                    "  * Operational Expenses exclude Savings/Investments allocations; True Monthly Savings = Effective Income - Operational Expenses.\n" +
+                    "  * Cashflow Runway (30d forward incl. scheduled bills/burn) is different from Emergency Reserve Runway (historical burn rate). Label clearly which one you cite.\n" +
+                    "  * Note whether the period is Month-to-date or a Past completed month when comparing with previous month.\n" +
+                    "  * Splitwise social IOUs are tracked separately and not included in account balances or debt totals.\n" +
+                    "- If the requested detail is absent from context, state that clearly instead of guessing.\n\n" +
+                    "Financial Context:\n" + context +
+                    (historyBlock.isEmpty() ? "" : "\n\nRecent Conversation:\n" + historyBlock) +
+                    "\n\nUser Question: " + msg;
             String answer = callGemini(prompt, null, null);
             if (answer != null && !answer.trim().isEmpty()) {
                 return AiChatResponse.builder()
@@ -212,7 +286,6 @@ public class AiServiceImpl implements AiService {
             }
         }
 
-        // Resilient deterministic fallback using real on-device context when Gemini is unavailable
         String fallbackReply = buildContextualFallbackReply(msg, context);
         return AiChatResponse.builder()
                 .reply(fallbackReply)
@@ -220,90 +293,152 @@ public class AiServiceImpl implements AiService {
                 .build();
     }
 
+    private String formatConversationHistory(List<AiChatRequest.ChatTurn> history) {
+        if (history == null || history.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        int start = Math.max(0, history.size() - 6);
+        for (int i = start; i < history.size(); i++) {
+            AiChatRequest.ChatTurn turn = history.get(i);
+            if (turn == null || turn.getContent() == null || turn.getContent().isBlank()) {
+                continue;
+            }
+            String role = "assistant".equalsIgnoreCase(turn.getRole()) ? "Assistant" : "User";
+            String content = turn.getContent().trim();
+            if (content.length() > 600) {
+                content = content.substring(0, 600);
+            }
+            if (sb.length() > 0) sb.append("\n");
+            sb.append(role).append(": ").append(content);
+        }
+        return sb.toString();
+    }
+
+    private String firstNonEmpty(Map<String, String> sections, String... keys) {
+        for (String key : keys) {
+            String value = sections.get(key);
+            if (value != null && !value.isBlank()) {
+                return value.trim();
+            }
+        }
+        return null;
+    }
+
     private String buildContextualFallbackReply(String msg, String context) {
         if (context == null || context.trim().isEmpty()) {
-            return "I am currently unable to reach the AI cloud service. Please check that your network connection is active and try again.";
+            return "I couldn't reach the AI service right now. Please check your connection and try again.";
         }
 
         String lower = (msg != null ? msg : "").toLowerCase();
         Map<String, String> sections = extractContextSections(context);
 
+        if (lower.contains("health") || lower.contains("score")) {
+            String health = firstNonEmpty(sections, "FINANCIAL HEALTH SCORE");
+            if (health != null) {
+                return "Here's your current financial health snapshot: " + health + ".";
+            }
+        }
+
         if (lower.contains("invest") || lower.contains("portfolio") || lower.contains("stock")
                 || lower.contains("mutual fund") || lower.contains("sip") || lower.contains("net worth")
                 || lower.contains("asset") || lower.contains("wealth")) {
-            String netWorthSec = sections.get("NET WORTH & INVESTMENTS");
-            if (netWorthSec != null && !netWorthSec.isEmpty()) {
-                return "Based on your financial records: " + netWorthSec + ". You can track your complete asset allocation in the Investments screen.";
+            String netWorth = firstNonEmpty(sections, "NET WORTH & ACCOUNTS", "NET WORTH & INVESTMENTS");
+            String investments = firstNonEmpty(sections, "INVESTMENTS ONLY");
+            StringBuilder sb = new StringBuilder();
+            if (netWorth != null) sb.append("Net Worth & Accounts — ").append(netWorth.split(" \\| ")[0]).append(".");
+            if (investments != null) {
+                if (sb.length() > 0) sb.append("\n");
+                sb.append("Investments (excl. bank cash) — ").append(investments).append(".");
             }
+            if (sb.length() > 0) return sb.toString();
+        }
+
+        if (lower.contains("merchant") || lower.contains("recent") || lower.contains("last transaction")) {
+            String merchants = firstNonEmpty(sections, "TOP MERCHANTS");
+            String recent = firstNonEmpty(sections, "RECENT TRANSACTIONS");
+            StringBuilder sb = new StringBuilder();
+            if (merchants != null) sb.append("Top merchants: ").append(merchants).append(".");
+            if (recent != null) {
+                if (sb.length() > 0) sb.append("\n");
+                sb.append("Recent activity: ").append(recent).append(".");
+            }
+            if (sb.length() > 0) return sb.toString();
         }
 
         if (lower.contains("spend") || lower.contains("expense") || lower.contains("food")
                 || lower.contains("dining") || lower.contains("shopping") || lower.contains("groceries")
                 || lower.contains("category")) {
-            String topCat = sections.get("TOP SPENDING CATEGORIES");
-            String cashflow = sections.get("MONTHLY CASHFLOW");
-            if (topCat != null || cashflow != null) {
-                StringBuilder sb = new StringBuilder();
-                if (cashflow != null) sb.append(cashflow).append(". ");
-                if (topCat != null) sb.append("Top spending: ").append(topCat).append(".");
-                sb.append(" Check the Plan tab to adjust your category budgets.");
-                return sb.toString();
+            String cashflow = firstNonEmpty(sections, "INCOME & CASHFLOW", "MONTHLY CASHFLOW");
+            String categories = firstNonEmpty(sections, "SPENDING CATEGORIES", "TOP SPENDING CATEGORIES");
+            StringBuilder sb = new StringBuilder();
+            if (cashflow != null) sb.append(cashflow).append(".");
+            if (categories != null) {
+                if (sb.length() > 0) sb.append("\n");
+                sb.append("Category breakdown: ").append(categories).append(".");
             }
+            if (sb.length() > 0) return sb.toString();
         }
 
         if (lower.contains("debt") || lower.contains("loan") || lower.contains("borrow")
-                || lower.contains("payoff") || lower.contains("credit card")) {
-            String debts = sections.get("DEBTS & LIABILITIES");
-            if (debts != null && !debts.isEmpty()) {
-                return "Here is your debt status: " + debts + ". Use the Debt Payoff Planner to simulate payoff strategies.";
+                || lower.contains("payoff") || lower.contains("credit")) {
+            String debts = firstNonEmpty(sections, "DEBTS & CREDIT", "DEBTS & LIABILITIES");
+            if (debts != null) {
+                return "Here's your debt and credit summary: " + debts + ".";
             }
         }
 
         if (lower.contains("bill") || lower.contains("subscription") || lower.contains("due")
-                || lower.contains("recurring")) {
-            String bills = sections.get("BILLS & OBLIGATIONS");
-            String recurring = sections.get("RECURRING PAYMENTS & COMMITMENTS");
-            if (bills != null || recurring != null) {
-                StringBuilder sb = new StringBuilder();
-                if (bills != null) sb.append(bills).append(". ");
-                if (recurring != null) sb.append(recurring).append(".");
-                return sb.toString();
+                || lower.contains("recurring") || lower.contains("commitment")) {
+            String commitments = firstNonEmpty(sections, "COMMITMENTS & BILLS", "BILLS & OBLIGATIONS");
+            String recurring = firstNonEmpty(sections, "RECURRING PAYMENTS & COMMITMENTS");
+            StringBuilder sb = new StringBuilder();
+            if (commitments != null) sb.append(commitments).append(".");
+            if (recurring != null) {
+                if (sb.length() > 0) sb.append("\n");
+                sb.append(recurring).append(".");
             }
+            if (sb.length() > 0) return sb.toString();
         }
 
         if (lower.contains("safe to spend") || lower.contains("runway") || lower.contains("cashflow")
-                || lower.contains("crunch") || lower.contains("payday") || lower.contains("balance")
-                || lower.contains("liquid") || lower.contains("cash")) {
-            String safeToSpend = sections.get("SAFE TO SPEND & RUNWAY");
-            String liquidCash = sections.get("LIQUID CASH & ACCOUNTS");
-            if (safeToSpend != null || liquidCash != null) {
-                StringBuilder sb = new StringBuilder();
-                if (safeToSpend != null) sb.append(safeToSpend).append(". ");
-                if (liquidCash != null) sb.append(liquidCash).append(".");
-                return sb.toString();
+                || lower.contains("crunch") || lower.contains("payday") || lower.contains("liquid")
+                || lower.contains("cash") || lower.contains("balance")) {
+            String runway = firstNonEmpty(sections, "RUNWAY & SAFE TO SPEND", "SAFE TO SPEND & RUNWAY");
+            String liquid = firstNonEmpty(sections, "NET WORTH & ACCOUNTS", "LIQUID CASH & ACCOUNTS");
+            StringBuilder sb = new StringBuilder();
+            if (runway != null) sb.append(runway).append(".");
+            if (liquid != null) {
+                if (sb.length() > 0) sb.append("\n");
+                sb.append(liquid.split(" \\| ")[0]).append(".");
             }
+            if (sb.length() > 0) return sb.toString();
         }
 
         if (lower.contains("goal") || lower.contains("save") || lower.contains("saving")
                 || lower.contains("budget") || lower.contains("50/30/20")) {
-            String cashflow = sections.get("MONTHLY CASHFLOW");
-            String goals = sections.get("SAVINGS GOALS");
-            String plan = sections.get("BUDGET PLAN");
-            if (cashflow != null || goals != null || plan != null) {
-                StringBuilder sb = new StringBuilder();
-                if (cashflow != null) sb.append(cashflow).append(". ");
-                if (goals != null) sb.append("Savings goals: ").append(goals).append(". ");
-                if (plan != null) sb.append("Budget target: ").append(plan).append(".");
-                return sb.toString();
+            String cashflow = firstNonEmpty(sections, "INCOME & CASHFLOW", "MONTHLY CASHFLOW");
+            String plan = firstNonEmpty(sections, "BUDGET PLAN");
+            String goals = firstNonEmpty(sections, "SAVINGS GOALS");
+            StringBuilder sb = new StringBuilder();
+            if (cashflow != null) sb.append(cashflow.split(" \\| ")[0]).append(".");
+            if (plan != null) {
+                if (sb.length() > 0) sb.append("\n");
+                sb.append("Budget targets: ").append(plan).append(".");
             }
+            if (goals != null) {
+                if (sb.length() > 0) sb.append("\n");
+                sb.append("Goals: ").append(goals).append(".");
+            }
+            if (sb.length() > 0) return sb.toString();
         }
 
-        String cashflow = sections.get("MONTHLY CASHFLOW");
+        String cashflow = firstNonEmpty(sections, "INCOME & CASHFLOW", "MONTHLY CASHFLOW");
         if (cashflow != null) {
-            return "Here is your monthly summary: " + cashflow + ". Feel free to ask about your investments, category spending, upcoming bills, or runway.";
+            return "Here is your snapshot for this period: " + cashflow.split(" \\| ")[0] + ". Ask about your net worth, investments, categories, top merchants, commitments, or runway for details.";
         }
 
-        return "I am currently unable to reach the AI cloud service, but your financial accounts and transactions remain safely accessible on your device.";
+        return "The AI service is temporarily unavailable, and your financial data remains safely on your device.";
     }
 
     private Map<String, String> extractContextSections(String context) {
@@ -329,7 +464,7 @@ public class AiServiceImpl implements AiService {
             return VoiceParseResponse.builder()
                     .merchant("")
                     .amount(0.0)
-                    .category("General")
+                    .category("Other")
                     .account("")
                     .type("expense")
                     .note("")
@@ -344,7 +479,9 @@ public class AiServiceImpl implements AiService {
 
             String prompt = "Extract structured financial transaction data from this spoken voice input: \"" + transcript + "\".\n" +
                     "Available user accounts: [" + accountsList + "].\n" +
-                    "Return ONLY valid JSON with keys: merchant (string), amount (number), category (string: Groceries, Dining, Rent, Utilities, Transport, Health, Shopping, Entertainment, Subscriptions, Travel, Salary, Personal, Transfer), account (best matching name from available user accounts or empty string), type (expense, income, or transfer), note (string). Do not include markdown codeblocks or backticks.";
+                    "Return ONLY valid JSON with keys: merchant (string), amount (number), " +
+                    "category (must be exactly one of: Expense=[" + CANONICAL_EXPENSE_CATEGORIES + "], Income=[" + CANONICAL_INCOME_CATEGORIES + "], Transfer=[Transfer]), " +
+                    "account (best matching name from available user accounts or empty string), type (expense, income, or transfer), note (string). Do not include markdown codeblocks or backticks.";
 
             String rawJson = callGemini(prompt, null, null);
             if (rawJson != null && !rawJson.trim().isEmpty()) {
@@ -358,9 +495,12 @@ public class AiServiceImpl implements AiService {
                     JsonNode node = objectMapper.readTree(cleanJson);
                     String merchant = node.hasNonNull("merchant") ? cleanMerchantName(node.get("merchant").asText().trim()) : "";
                     double amount = node.hasNonNull("amount") ? node.get("amount").asDouble(0.0) : 0.0;
-                    String category = node.hasNonNull("category") ? node.get("category").asText("General").trim() : "General";
                     String account = node.hasNonNull("account") ? node.get("account").asText("").trim() : "";
                     String type = node.hasNonNull("type") ? node.get("type").asText("expense").toLowerCase().trim() : "expense";
+                    String category = normalizeCategory(
+                            node.hasNonNull("category") ? node.get("category").asText("") : "",
+                            type
+                    );
                     String note = node.hasNonNull("note") ? node.get("note").asText("").trim() : "";
 
                     return VoiceParseResponse.builder()
@@ -381,7 +521,7 @@ public class AiServiceImpl implements AiService {
         return VoiceParseResponse.builder()
                 .merchant("")
                 .amount(0.0)
-                .category("General")
+                .category("Other")
                 .account("")
                 .type("expense")
                 .note(transcript)
@@ -782,6 +922,9 @@ public class AiServiceImpl implements AiService {
         }
         if (lower.contains("bill") || lower.contains("subscription") || lower.contains("due")) {
             return "/(app)/bills";
+        }
+        if (lower.contains("merchant") || lower.contains("recurring") || lower.contains("analytic")) {
+            return "/(app)/analytics";
         }
         if (lower.contains("goal") || lower.contains("save") || lower.contains("saving")) {
             return "/(app)/(tabs)/goals";

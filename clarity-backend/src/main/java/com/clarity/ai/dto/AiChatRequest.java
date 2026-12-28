@@ -7,6 +7,8 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.util.List;
+
 @Data
 @Builder
 @NoArgsConstructor
@@ -21,5 +23,16 @@ public class AiChatRequest {
     @Schema(description = "Anonymized on-device financial statistics (no PII or account numbers)",
             example = "Total Spent: 25000, Income: 80000, Top Category: Food & Dining (4500), Active Month: 11-2026")
     private String financialContextSummary;
-}
 
+    @Schema(description = "Optional recent conversation turns for multi-turn follow-up context")
+    private List<ChatTurn> history;
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class ChatTurn {
+        private String role;
+        private String content;
+    }
+}

@@ -8,7 +8,14 @@ import { useFinancialHealth } from '@/hooks/use-financial-health';
 import { useGoals } from '@/hooks/use-goals';
 import { useInvestments, usePortfolioSummary } from '@/hooks/use-investments';
 import { useSafeInsets } from '@/hooks/use-safe-insets';
-import { useMonthlyTotals, useRecurringTransactions } from '@/hooks/use-transactions';
+import {
+  useMonthlyTotals,
+  useRecurringTransactions,
+  useTopMerchants,
+  useTransactions,
+} from '@/hooks/use-transactions';
+import { BillsRepository } from '@/modules/bills/database/bills.repository';
+import { buildChatHistoryTurns, buildCopilotContext } from '@/services/ai/copilot-context';
 import { chatWithFinancialCopilot } from '@/services/api/ai.api';
 import { apiClient } from '@/services/api/client';
 import { fetchRemoteConfig } from '@/services/api/config.api';
@@ -18,7 +25,8 @@ import { useNetworkStore } from '@/store/use-network-store';
 import { ThemeColors, typography, useTheme } from '@/theme';
 import { getCurrencySymbol } from '@/utils/format';
 import { MaterialIcons } from '@expo/vector-icons';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useQuery } from '@tanstack/react-query';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -156,19 +164,80 @@ export default function CopilotScreen() {
   const now = new Date();
   const selectedMonth = params.month ? parseInt(params.month, 10) : now.getMonth() + 1;
   const selectedYear = params.year ? parseInt(params.year, 10) : now.getFullYear();
+  const prevMonth = selectedMonth === 1 ? 12 : selectedMonth - 1;
+  const prevYear = selectedMonth === 1 ? selectedYear - 1 : selectedYear;
 
-  const { totals } = useMonthlyTotals(selectedMonth, selectedYear);
-  const { plan } = useBudgetPlan();
-  const { spending } = useCategorySpending(selectedMonth, selectedYear);
-  const { accounts } = useAccounts();
-  const { summary: portfolioSummary } = usePortfolioSummary();
-  const { holdings } = useInvestments();
-  const { data: billSummary } = useMonthlyBillSummary(selectedMonth, selectedYear);
-  const { goals } = useGoals();
-  const { summary: safeToSpendSummary } = useSafeToSpend();
+  const { totals, refetch: refetchTotals } = useMonthlyTotals(selectedMonth, selectedYear);
+  const { totals: previousTotals, refetch: refetchPrevTotals } = useMonthlyTotals(
+    prevMonth,
+    prevYear
+  );
+  const { plan, refetch: refetchPlan } = useBudgetPlan(selectedMonth, selectedYear);
+  const { spending, refetch: refetchSpending } = useCategorySpending(selectedMonth, selectedYear);
+  const { accounts, refetch: refetchAccounts } = useAccounts();
+  const { summary: portfolioSummary, refetch: refetchPortfolio } = usePortfolioSummary();
+  const { holdings, refetch: refetchHoldings } = useInvestments();
+  const { data: billSummary, refetch: refetchBills } = useMonthlyBillSummary(
+    selectedMonth,
+    selectedYear
+  );
+  const { goals, refetch: refetchGoals } = useGoals();
+  const { summary: safeToSpendSummary, refetch: refetchSafeToSpend } = useSafeToSpend();
   const { debts } = useDebtPayoff();
-  const { transactions: recurringTransactions } = useRecurringTransactions();
-  const { report: healthReport } = useFinancialHealth(selectedMonth, selectedYear);
+  const { transactions: recurringTransactions, refetch: refetchRecurring } =
+    useRecurringTransactions();
+  const { merchants: topMerchants, refetch: refetchMerchants } = useTopMerchants(
+    selectedMonth,
+    selectedYear,
+    8
+  );
+  const recentTxFilter = useMemo(() => ({ limit: 10 }), []);
+  const { transactions: recentTransactions, refetch: refetchRecentTx } =
+    useTransactions(recentTxFilter);
+  const { data: subscriptions = [], refetch: refetchSubscriptions } = useQuery({
+    queryKey: ['bills', 'subscriptions'],
+    queryFn: () => BillsRepository.getAllSubscriptions().catch(() => []),
+  });
+  const { report: healthReport, refetch: refetchHealth } = useFinancialHealth(
+    selectedMonth,
+    selectedYear
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      refetchTotals();
+      refetchPrevTotals();
+      refetchPlan();
+      refetchSpending();
+      refetchAccounts();
+      refetchPortfolio();
+      refetchHoldings();
+      refetchBills();
+      refetchGoals();
+      refetchSafeToSpend();
+      refetchRecurring();
+      refetchMerchants();
+      refetchRecentTx();
+      refetchSubscriptions();
+      refetchHealth();
+    }, [
+      refetchTotals,
+      refetchPrevTotals,
+      refetchPlan,
+      refetchSpending,
+      refetchAccounts,
+      refetchPortfolio,
+      refetchHoldings,
+      refetchBills,
+      refetchGoals,
+      refetchSafeToSpend,
+      refetchRecurring,
+      refetchMerchants,
+      refetchRecentTx,
+      refetchSubscriptions,
+      refetchHealth,
+    ])
+  );
 
   const isConnected = useNetworkStore((state) => state.isConnected);
   const isChecking = useNetworkStore((state) => state.isChecking);
@@ -229,222 +298,51 @@ export default function CopilotScreen() {
   const setMessages = useCopilotStore((state) => state.setMessages);
   const clearMessages = useCopilotStore((state) => state.clearMessages);
 
-  // Comprehensive anonymized context summary constructed on-device across all financial pillars
-  const financialContext = useMemo(() => {
-    const parts: string[] = [];
-    const sym = getCurrencySymbol();
-
-    // 1. Period
-    parts.push(`[PERIOD] Month: ${selectedMonth}/${selectedYear}`);
-
-    // 2. Monthly Cashflow & Savings
-    const income = totals?.income || 0;
-    const expenses = totals?.expenses || 0;
-    const netSavings = income - expenses;
-    parts.push(
-      `[MONTHLY CASHFLOW] Income: ${sym}${Math.round(income)}, Expenses: ${sym}${Math.round(expenses)}, Net Savings: ${sym}${Math.round(netSavings)}`
-    );
-
-    // 3. Category Spending Breakdown
-    const activeSpending = (spending || [])
-      .filter((s) => s.spent > 0)
-      .sort((a, b) => b.spent - a.spent);
-    if (activeSpending.length > 0) {
-      const topCategories = activeSpending
-        .slice(0, 6)
-        .map(
-          (s) =>
-            `${s.category}: ${sym}${Math.round(s.spent)}${s.limit > 0 ? ` (Budget: ${sym}${Math.round(s.limit)})` : ''}`
-        )
-        .join(', ');
-      parts.push(`[TOP SPENDING CATEGORIES] ${topCategories}`);
-    }
-
-    // 4. Accounts & Liquid Balances
-    const safeAccounts = Array.isArray(accounts) ? accounts : [];
-    const liquidAccounts = safeAccounts.filter((a) =>
-      ['savings', 'current', 'wallet', 'checking'].includes(a.type)
-    );
-    const totalLiquidCash = liquidAccounts.reduce(
-      (sum, a) => sum + (a.balance > 0 ? a.balance : 0),
-      0
-    );
-    const liquidBreakdown = liquidAccounts
-      .filter((a) => a.balance > 0)
-      .map((a) => `${a.name}: ${sym}${Math.round(a.balance)}`)
-      .join(', ');
-
-    parts.push(
-      `[LIQUID CASH & ACCOUNTS] Total Liquid Cash: ${sym}${Math.round(totalLiquidCash)}${
-        liquidBreakdown ? ` (${liquidBreakdown})` : ''
-      }`
-    );
-
-    // 5. Net Worth & Investments Portfolio
-    if (portfolioSummary) {
-      const p = portfolioSummary;
-      const gainSign = p.unrealizedGainLoss >= 0 ? '+' : '';
-      const allocSummary = (p.allocations || [])
-        .filter((a) => a.amount > 0)
-        .map((a) => `${a.label}: ${sym}${Math.round(a.amount)} (${Math.round(a.percentage)}%)`)
-        .join(', ');
-
-      const totalSipCommitment = (holdings || [])
-        .filter((h) => (h.sipAmount || 0) > 0)
-        .reduce((sum, h) => sum + (h.sipAmount || 0), 0);
-
-      const topHoldings = (holdings || [])
-        .slice(0, 5)
-        .map(
-          (h) =>
-            `${h.name} (${h.subType || h.assetClass}): Value ${sym}${Math.round(h.currentValue)} [Invested: ${sym}${Math.round(h.investedAmount)}]`
-        )
-        .join(', ');
-
-      parts.push(
-        `[NET WORTH & INVESTMENTS] Total Net Worth: ${sym}${Math.round(
-          p.totalNetWorthWithInvestments
-        )}, Total Portfolio Value: ${sym}${Math.round(
-          p.totalPortfolioValue
-        )}, Total Invested: ${sym}${Math.round(
-          p.totalInvestedAmount
-        )}, Unrealized Gain/Loss: ${gainSign}${sym}${Math.round(
-          p.unrealizedGainLoss
-        )} (${gainSign}${(p.gainLossPercentage ?? 0).toFixed(1)}%), Holdings Count: ${p.holdingsCount}${
-          allocSummary ? `, Asset Allocation: [${allocSummary}]` : ''
-        }${totalSipCommitment > 0 ? `, Active Monthly SIP Total: ${sym}${Math.round(totalSipCommitment)}` : ''}${
-          topHoldings ? `, Top Holdings: [${topHoldings}]` : ''
-        }`
-      );
-    } else {
-      parts.push(`[NET WORTH & INVESTMENTS] No investment portfolio recorded yet.`);
-    }
-
-    // 6. Debts & Liabilities
-    const safeDebts = Array.isArray(debts) ? debts : [];
-    const totalDebt = safeDebts.reduce((sum, d) => sum + (d.balance || 0), 0);
-    if (safeDebts.length > 0) {
-      const debtDetails = safeDebts
-        .map(
-          (d) =>
-            `${d.name} (${d.type}): ${sym}${Math.round(d.balance)}${
-              d.interestRate ? ` @ ${d.interestRate}% APR` : ''
-            }`
-        )
-        .join(', ');
-      parts.push(
-        `[DEBTS & LIABILITIES] Total Outstanding Debt: ${sym}${Math.round(totalDebt)} across ${
-          safeDebts.length
-        } account(s) (${debtDetails})`
-      );
-    } else {
-      parts.push(`[DEBTS & LIABILITIES] Total Outstanding Debt: ${sym}0 (No active debts)`);
-    }
-
-    // 7. Bills & Subscriptions
-    if (billSummary) {
-      parts.push(
-        `[BILLS & OBLIGATIONS] Monthly Committed Bills: ${sym}${Math.round(
-          billSummary.totalCommitted || 0
-        )}, Paid: ${sym}${Math.round(billSummary.totalPaid || 0)}, Pending: ${sym}${Math.round(
-          billSummary.totalPending || 0
-        )}, Overdue: ${sym}${Math.round(billSummary.totalOverdue || 0)}, Upcoming Due Count: ${
-          billSummary.upcomingCount || 0
-        }`
-      );
-    }
-
-    // 8. Recurring Payments & Subscriptions (from Analytics Recurring ledger)
-    const safeRecurring = Array.isArray(recurringTransactions) ? recurringTransactions : [];
-    if (safeRecurring.length > 0) {
-      const recurringDetails = safeRecurring
-        .slice(0, 8)
-        .map(
-          (rt) =>
-            `${rt.merchant || rt.category} (${rt.type}): ${sym}${Math.round(rt.amount)} [${rt.frequency}, next: ${rt.nextProcessDate}]`
-        )
-        .join(', ');
-
-      const totalMonthlyEstimate = safeRecurring.reduce((sum, rt) => {
-        const amt = rt.amount || 0;
-        if (rt.type !== 'expense') return sum;
-        if (rt.frequency === 'daily') return sum + amt * 30;
-        if (rt.frequency === 'weekly') return sum + amt * 4.33;
-        if (rt.frequency === 'yearly') return sum + amt / 12;
-        return sum + amt; // monthly
-      }, 0);
-
-      parts.push(
-        `[RECURRING PAYMENTS & COMMITMENTS] Total Active: ${safeRecurring.length} item(s) (~${sym}${Math.round(totalMonthlyEstimate)}/mo estimated expenses). Schedules: ${recurringDetails}`
-      );
-    } else {
-      parts.push(`[RECURRING PAYMENTS & COMMITMENTS] No active recurring transactions scheduled.`);
-    }
-
-    // 9. Savings Goals
-    const safeGoals = Array.isArray(goals) ? goals : [];
-    if (safeGoals.length > 0) {
-      const goalsSummary = safeGoals
-        .slice(0, 4)
-        .map((g) => {
-          const target = g.targetAmount || 0;
-          const current = g.currentAmount || 0;
-          const pct = target > 0 ? Math.round((current / target) * 100) : 0;
-          return `${g.name}: ${sym}${Math.round(current)}/${sym}${Math.round(target)} (${pct}%)`;
-        })
-        .join(', ');
-      parts.push(`[SAVINGS GOALS] ${goalsSummary}`);
-    }
-
-    // 10. Cashflow Runway & Safe to Spend
-    if (safeToSpendSummary) {
-      const s = safeToSpendSummary;
-      parts.push(
-        `[SAFE TO SPEND & RUNWAY] Safe to Spend: ${sym}${Math.round(
-          s.safeToSpendTotal || 0
-        )} total (${sym}${Math.round(s.safeToSpendDaily || 0)}/day), Runway: ${s.runwayDays || 0} days, Days to Payday: ${
-          s.daysToNextPayday || 0
-        }${
-          s.hasCashCrunch
-            ? `, WARNING: Cash Crunch projected on ${s.cashCrunchDate} with shortfall of ${sym}${Math.round(
-                s.cashCrunchShortfall || 0
-              )}`
-            : ''
-        }`
-      );
-    }
-
-    // 11. Budget Plan Targets
-    if (plan) {
-      parts.push(
-        `[BUDGET PLAN] Income: ${sym}${plan.monthlyIncome}, Needs: ${plan.needsPercent}%, Wants: ${plan.wantsPercent}%, Savings: ${plan.savingsPercent}%`
-      );
-    }
-
-    // 12. Holistic Financial Health Score
-    if (healthReport) {
-      parts.push(
-        `[FINANCIAL HEALTH SCORE] Overall: ${healthReport.overallScore}/100 (${healthReport.grade} - ${healthReport.headline}), Runway: ${healthReport.pillars.runway.metricValue}, Savings Rate: ${healthReport.pillars.savingsRate.metricValue}, Credit Utilization: ${healthReport.pillars.creditUtilization.metricValue}, DTI: ${healthReport.pillars.debtBurden.metricValue}, Spend/Income: ${healthReport.pillars.budgetAdherence.metricValue}`
-      );
-    }
-
-    return parts.join('\n');
-  }, [
-    selectedMonth,
-    selectedYear,
-    totals,
-    spending,
-    accounts,
-    portfolioSummary,
-    holdings,
-    debts,
-    billSummary,
-    recurringTransactions,
-    goals,
-    safeToSpendSummary,
-    plan,
-    healthReport,
-  ]);
+  // Unified, anonymized on-device snapshot matching every Clarity module
+  const financialContext = useMemo(
+    () =>
+      buildCopilotContext({
+        selectedMonth,
+        selectedYear,
+        currencySymbol: getCurrencySymbol(),
+        totals,
+        previousTotals,
+        plan,
+        spending,
+        accounts,
+        portfolioSummary,
+        holdings,
+        debts,
+        billSummary: billSummary ?? null,
+        recurringTransactions,
+        subscriptions,
+        goals,
+        safeToSpendSummary,
+        healthReport,
+        topMerchants,
+        recentTransactions,
+      }),
+    [
+      selectedMonth,
+      selectedYear,
+      totals,
+      previousTotals,
+      plan,
+      spending,
+      accounts,
+      portfolioSummary,
+      holdings,
+      debts,
+      billSummary,
+      recurringTransactions,
+      subscriptions,
+      goals,
+      safeToSpendSummary,
+      healthReport,
+      topMerchants,
+      recentTransactions,
+    ]
+  );
 
   const handleSendMessage = useCallback(async (textToSend?: string) => {
     const query = (textToSend ?? inputText).trim();
@@ -476,9 +374,11 @@ export default function CopilotScreen() {
     setTimeout(() => scrollToEnd(true), 80);
 
     try {
+      const history = buildChatHistoryTurns(messages, 6);
       const response = await chatWithFinancialCopilot({
         message: query,
         financialContextSummary: financialContext,
+        history,
       });
 
       const assistantMsg: ChatMessage = {
@@ -517,7 +417,7 @@ export default function CopilotScreen() {
         textInputRef.current?.focus();
       });
     }
-  }, [inputText, isSending, isConnected, checkConnection, financialContext, scrollToEnd, setMessages, showToast]);
+  }, [inputText, isSending, isConnected, checkConnection, financialContext, messages, scrollToEnd, setMessages, showToast]);
 
   const handleClearHistory = () => {
     showAlert(

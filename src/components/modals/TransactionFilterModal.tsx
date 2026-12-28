@@ -14,6 +14,7 @@ import { useAccounts } from '@/hooks/use-accounts';
 import { useCategories } from '@/hooks/use-budget';
 import { useSafeInsets } from '@/hooks/use-safe-insets';
 import { useTags } from '@/hooks/use-tags';
+import { resolveCategoryKind } from '@/constants/categories';
 import {
   CalendarRangePreset,
   applyCustomRangeEndpoint,
@@ -97,6 +98,16 @@ export function TransactionFilterModal({
   const [selectedType, setSelectedType] = useState<'all' | 'expense' | 'income' | 'transfer'>(
     filters.type || 'all'
   );
+
+  const visibleCategories = useMemo(() => {
+    return categories.filter((cat) => {
+      const kind = resolveCategoryKind(cat.name, cat.kind);
+      if (selectedType === 'expense') return kind === 'expense';
+      if (selectedType === 'income') return kind === 'income';
+      if (selectedType === 'transfer') return kind === 'transfer';
+      return kind !== 'transfer';
+    });
+  }, [categories, selectedType]);
   const [selectedDatePreset, setSelectedDatePreset] = useState<DatePreset>(
     filters.datePreset || 'all'
   );
@@ -507,7 +518,7 @@ export function TransactionFilterModal({
                   All Categories
                 </Text>
               </TouchableOpacity>
-              {categories.map((cat) => {
+              {visibleCategories.map((cat) => {
                 const isSelected = selectedCategory === cat.name;
                 return (
                   <TouchableOpacity

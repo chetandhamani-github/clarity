@@ -12,7 +12,14 @@ import type {
   RecurringFrequency,
   SafeToSpendSummary,
 } from '@/types';
-import { isLiabilityAccountType, isLiquidAccountType } from '@/utils/account-metrics';
+import {
+  computeLiquidCash,
+  computeMonthlyCommitmentsSummary,
+  isLiabilityAccountType,
+  isLiquidAccountType,
+  type MonthlyCommitmentsSummary,
+} from '@/utils/account-metrics';
+export { computeMonthlyCommitmentsSummary, type MonthlyCommitmentsSummary };
 import { calculateNextDate } from '@/utils/date';
 
 function padZero(n: number): string {
@@ -185,13 +192,9 @@ export async function calculateSafeToSpend(
     hasReceivedSalaryRecently
   );
 
-  // 1. Calculate Available Liquid Cash (accounting for overdrafts in current/checking accounts)
+  // 1. Calculate Available Liquid Cash (accounting for overdrafts via shared computeLiquidCash)
   const accounts: Account[] = await getAllAccounts();
-  const liquidAccounts = accounts.filter((a) =>
-    ['savings', 'current', 'wallet', 'checking'].includes(a.type)
-  );
-  const netLiquidCash = liquidAccounts.reduce((sum, a) => sum + (a.balance || 0), 0);
-  const currentLiquidCash = Math.max(0, netLiquidCash);
+  const currentLiquidCash = computeLiquidCash(accounts);
 
   // 2. Fetch Upcoming and Overdue Unpaid Bills (unify modern bills repository and legacy bill_reminders)
   let upcomingBills: { id: string; title: string; amount: number; dueDate: string; status: string }[] = [];
@@ -266,7 +269,7 @@ export async function calculateSafeToSpend(
          AND (t.is_recurring IS NULL OR t.is_recurring = 0)
          AND (
            c.bucket_type = 'wants' 
-           OR (c.bucket_type IS NULL AND t.category NOT IN ('Rent', 'Utilities', 'Transfer', 'Savings', 'Investment'))
+           OR (c.bucket_type IS NULL AND t.category NOT IN ('Housing', 'Bills & Utilities', 'Loans & EMI', 'Transfer', 'Savings', 'Investments', 'Rent', 'Utilities', 'Investment'))
          )`
     );
     if (historicalTx && historicalTx.length > 0) {

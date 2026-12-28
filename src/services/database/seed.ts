@@ -1,4 +1,10 @@
 import type * as SQLite from 'expo-sqlite';
+import { ALL_CANONICAL_CATEGORIES } from '@/constants/categories';
+import { mmkv } from '@/lib/storage';
+import {
+  CATEGORY_CANONICALIZATION_MMKV_KEY,
+  ensureBudgetCategoriesKindColumn,
+} from './category-migration';
 
 function uuid(): string {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
@@ -49,39 +55,23 @@ export async function seedDatabase(db: SQLite.SQLiteDatabase): Promise<void> {
     }
   }
 
-  // 2. Seed standard structured categories for India & modern daily spending
+  // 2. Seed single canonical category taxonomy (expense, income, transfer)
+  await ensureBudgetCategoriesKindColumn(db);
   const categoryResult = await db.getFirstAsync<{ count: number }>(
     'SELECT count(*) as count FROM budget_categories;'
   );
   if (!categoryResult || categoryResult.count === 0) {
-    const defaultCategories = [
-      // Needs (50%)
-      { name: 'Groceries', icon: 'shopping-cart', limit: 8000, bucketType: 'needs', sortOrder: 1 },
-      { name: 'Rent & Housing', icon: 'home', limit: 12000, bucketType: 'needs', sortOrder: 2 },
-      { name: 'Electricity & Bills', icon: 'flash-on', limit: 2500, bucketType: 'needs', sortOrder: 3 },
-      { name: 'Fuel & Transport', icon: 'directions-car', limit: 2500, bucketType: 'needs', sortOrder: 4 },
-      { name: 'Health & Medical', icon: 'favorite', limit: 2000, bucketType: 'needs', sortOrder: 5 },
-      { name: 'Loan & Debt Repayment', icon: 'handshake', limit: 0, bucketType: 'needs', sortOrder: 6 },
-
-      // Wants (30%)
-      { name: 'Dining & Food Delivery', icon: 'restaurant', limit: 4000, bucketType: 'wants', sortOrder: 7 },
-      { name: 'Shopping', icon: 'local-mall', limit: 3000, bucketType: 'wants', sortOrder: 8 },
-      { name: 'Entertainment & Movies', icon: 'movie', limit: 1500, bucketType: 'wants', sortOrder: 9 },
-      { name: 'OTT & Subscriptions', icon: 'subscriptions', limit: 1000, bucketType: 'wants', sortOrder: 10 },
-      { name: 'Travel & Outings', icon: 'flight', limit: 2500, bucketType: 'wants', sortOrder: 11 },
-
-      // Savings / Investments (20%)
-      { name: 'Mutual Funds & SIP', icon: 'trending-up', limit: 5000, bucketType: 'savings', sortOrder: 12 },
-      { name: 'Emergency Fund', icon: 'savings', limit: 3000, bucketType: 'savings', sortOrder: 13 },
-      { name: 'Salary / Income', icon: 'work', limit: 0, bucketType: 'savings', sortOrder: 14 },
-    ];
-
-    for (const cat of defaultCategories) {
+    for (const cat of ALL_CANONICAL_CATEGORIES) {
       await db.runAsync(
-        `INSERT INTO budget_categories (id, name, icon, budget_limit, bucket_type, sort_order)
-         VALUES (?, ?, ?, ?, ?, ?);`,
-        [uuid(), cat.name, cat.icon, cat.limit, cat.bucketType, cat.sortOrder]
+        `INSERT INTO budget_categories (id, name, icon, budget_limit, bucket_type, sort_order, kind)
+         VALUES (?, ?, ?, ?, ?, ?, ?);`,
+        [uuid(), cat.name, cat.icon, cat.defaultLimit, cat.bucketType, cat.sortOrder, cat.kind]
       );
+    }
+    try {
+      mmkv.set(CATEGORY_CANONICALIZATION_MMKV_KEY, '1');
+    } catch {
+      // Ignore storage failures in test/headless mode
     }
   }
 

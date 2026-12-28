@@ -1,4 +1,5 @@
 import type { TransactionType } from '@/types';
+import { LocalCategorizerEngine } from '@/modules/sms/categorizer/localCategorizerEngine';
 import * as FileSystem from 'expo-file-system/legacy';
 import forge from 'node-forge';
 import pako from 'pako';
@@ -2215,82 +2216,11 @@ export function extractTextFromStream(
   return { coordRows, seqLines };
 }
 
-function inferCategory(narration: string): string {
-  const lower = narration.toLowerCase();
-  if (
-    lower.includes('swiggy') ||
-    lower.includes('zomato') ||
-    lower.includes('food') ||
-    lower.includes('restaurant') ||
-    lower.includes('cafe')
-  ) {
-    return 'Dining';
-  }
-  if (
-    lower.includes('blinkit') ||
-    lower.includes('zepto') ||
-    lower.includes('instamart') ||
-    lower.includes('grocery') ||
-    lower.includes('supermarket')
-  ) {
-    return 'Groceries';
-  }
-  if (
-    lower.includes('uber') ||
-    lower.includes('ola') ||
-    lower.includes('fuel') ||
-    lower.includes('petrol') ||
-    lower.includes('metro')
-  ) {
-    return 'Transport';
-  }
-  if (
-    lower.includes('amazon') ||
-    lower.includes('flipkart') ||
-    lower.includes('myntra') ||
-    lower.includes('store')
-  ) {
-    return 'Shopping';
-  }
-  if (
-    lower.includes('netflix') ||
-    lower.includes('spotify') ||
-    lower.includes('prime') ||
-    lower.includes('hotstar')
-  ) {
-    return 'Subscriptions';
-  }
-  if (
-    lower.includes('electricity') ||
-    lower.includes('water') ||
-    lower.includes('broadband') ||
-    lower.includes('recharge') ||
-    lower.includes('airtel') ||
-    lower.includes('jio')
-  ) {
-    return 'Utilities';
-  }
-  if (
-    lower.includes('hospital') ||
-    lower.includes('pharmacy') ||
-    lower.includes('apollo') ||
-    lower.includes('medical') ||
-    lower.includes('doctor')
-  ) {
-    return 'Health';
-  }
-  if (
-    lower.includes('salary') ||
-    lower.includes('payroll') ||
-    lower.includes('stipend') ||
-    lower.includes('interest')
-  ) {
-    return 'Salary';
-  }
-  if (lower.includes('rent') || lower.includes('landlord')) {
-    return 'Rent';
-  }
-  return 'Other';
+function inferCategory(narration: string, txType: TransactionType = 'expense'): string {
+  return LocalCategorizerEngine.categorize({
+    merchant: narration,
+    type: txType === 'income' ? 'CREDIT' : 'DEBIT',
+  });
 }
 
 const MONTHS_MAP: Record<string, string> = {
@@ -2568,7 +2498,7 @@ function parseTransactionRowWithMeta(rowText: string): ParsedPdfRowResult | null
       merchant,
       amount: txAmount,
       type,
-      category: inferCategory(narration),
+      category: inferCategory(narration, type),
       note: narration,
       ...(rowBalance !== undefined ? { balance: rowBalance } : {}),
     },
@@ -2957,7 +2887,7 @@ function parseBankStatementPdfTextWithMeta(text: string): InternalPdfParseResult
               merchant,
               amount: txAmount,
               type: isIncome ? 'income' : 'expense',
-              category: inferCategory(cleanNarr),
+              category: inferCategory(cleanNarr, isIncome ? 'income' : 'expense'),
               note: cleanNarr,
               ...(rowBalance !== undefined ? { balance: rowBalance } : {}),
             },

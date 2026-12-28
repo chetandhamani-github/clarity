@@ -54,6 +54,23 @@ describe('buildMonthlyDigestInputs', () => {
     expect(inputs.hasActivity).toBe(true);
   });
 
+  it('treats savings-bucket allocations as saved rather than operational expense', () => {
+    const inputs = buildMonthlyDigestInputs(
+      { income: 100000, expenses: 60000 },
+      null,
+      [
+        { category: 'Housing', icon: 'home', limit: 0, spent: 40000, bucketType: 'needs' },
+        { category: 'Investments', icon: 'trending-up', limit: 0, spent: 20000, bucketType: 'savings' },
+      ],
+      null,
+      '₹'
+    );
+
+    expect(inputs.operationalExpenses).toBe(40000);
+    expect(inputs.savingsAllocations).toBe(20000);
+    expect(inputs.savingsPercent).toBe(60);
+  });
+
   it('marks hasActivity false when effective income and expenses are both 0', () => {
     const inputs = buildMonthlyDigestInputs({ income: 0, expenses: 0 }, null, [], null, '₹');
     expect(inputs.hasActivity).toBe(false);

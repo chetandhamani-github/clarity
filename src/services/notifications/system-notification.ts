@@ -8,6 +8,8 @@ try {
   // Graceful fallback for test or unlinked environments
 }
 
+export const NOTIFICATION_ACCENT_COLOR = '#F7BD48';
+
 export const NOTIFICATION_CHANNELS = {
   DEFAULT: 'default',
   PULSE: 'lockscreen_pulse',
@@ -46,13 +48,25 @@ export async function setupNotificationChannelsAndCategories(): Promise<void> {
       const maxImportance =
         Notifications.AndroidImportance?.MAX ?? 7;
 
+      // Default Notifications
+      await Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.DEFAULT, {
+        name: 'General Alerts & Updates',
+        description: 'Account balance alerts, budgets, milestones, and recurring transaction updates',
+        importance: maxImportance,
+        vibrationPattern: [0, 250, 250, 250],
+        lightColor: NOTIFICATION_ACCENT_COLOR,
+        lockscreenVisibility: publicVisibility,
+        bypassDnd: false,
+        showBadge: true,
+      });
+
       // Lock Screen Pulse (Glanceable Safe-to-Spend & Quick Add)
       await Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.PULSE, {
         name: 'Daily Financial Pulse',
         description: 'High-visibility daily budget, safe-to-spend, and quick actions on the lock screen',
         importance: maxImportance,
         vibrationPattern: [0, 250, 250, 250],
-        lightColor: '#6366F1',
+        lightColor: NOTIFICATION_ACCENT_COLOR,
         lockscreenVisibility: publicVisibility,
         bypassDnd: false,
         showBadge: true,
@@ -76,7 +90,7 @@ export async function setupNotificationChannelsAndCategories(): Promise<void> {
         description: 'Custom scheduled money tasks, follow-ups, and tax/insurance deadlines',
         importance: maxImportance,
         vibrationPattern: [0, 250, 200, 250],
-        lightColor: '#6366F1',
+        lightColor: NOTIFICATION_ACCENT_COLOR,
         lockscreenVisibility: publicVisibility,
         bypassDnd: false,
         showBadge: true,
@@ -189,6 +203,7 @@ export async function triggerLocalSystemNotification(
           isLocal: true,
         },
         sound: true,
+        color: NOTIFICATION_ACCENT_COLOR,
         channelId,
       },
       // expo-notifications reads trigger.channelId on Android to assign the notification channel immediately

@@ -129,6 +129,54 @@ export interface AccountsSummaryMetrics {
 
 const round2 = (value: number): number => Math.round(value * 100) / 100;
 
+export interface NetWorthMetrics {
+  liquidCash: number;
+  investmentsValue: number;
+  accountsNetBalance: number;
+  totalAssets: number;
+  totalLiabilities: number;
+  netWorth: number;
+}
+
+/**
+ * Computes net liquid cash across bank/checking/wallet accounts.
+ * Properly nets negative (overdraft) balances before clamping at 0.
+ */
+export function computeLiquidCash(accounts: Account[]): number {
+  let rawSum = 0;
+  for (const account of accounts) {
+    if (isLiquidAccountType(account.type) && Number.isFinite(account.balance)) {
+      rawSum += account.balance;
+    }
+  }
+  return Math.max(0, round2(rawSum));
+}
+
+/**
+ * Single source of truth for net worth across accounts + investment holdings.
+ * Guarantees totalAssets - totalLiabilities === netWorth.
+ */
+export function computeNetWorth(
+  accounts: Account[],
+  holdingsValue: number = 0
+): NetWorthMetrics {
+  const safeHoldings = Number.isFinite(holdingsValue) && holdingsValue > 0 ? holdingsValue : 0;
+  const summary = summarizeAccounts(accounts);
+  const liquidCash = computeLiquidCash(accounts);
+  const totalAssets = round2(summary.totalAssets + safeHoldings);
+  const totalLiabilities = summary.totalLiabilities;
+  const netWorth = round2(summary.netBalance + safeHoldings);
+
+  return {
+    liquidCash,
+    investmentsValue: round2(safeHoldings),
+    accountsNetBalance: summary.netBalance,
+    totalAssets,
+    totalLiabilities,
+    netWorth,
+  };
+}
+
 /**
  * Classifies accounts into assets vs liabilities and computes net totals.
  * Keeps 'lent' receivables in assets and ensures totalAssets - totalLiabilities === netBalance.
@@ -169,6 +217,83 @@ export function summarizeAccounts(accounts: Account[]): AccountsSummaryMetrics {
     netBalance: round2(netBalance),
     assetSectionTotal: round2(assetSectionTotal),
     liabilitySectionTotal: round2(liabilitySectionTotal),
+  };
+}
+
+export interface MonthlyCommitmentsSummary {
+  monthlyRecurringExpenses: number;
+  monthlyDebtTransfers: number;
+  monthlySubscriptions: number;
+  monthlySipTotal: number;
+  totalEstimatedMonthly: number;
+  activeRecurringCount: number;
+  activeSubscriptionCount: number;
+}
+
+function toMonthlyEquivalent(amount: number, frequency: string): number {
+  const safe = Number.isFinite(amount) && amount > 0 ? amount : 0;
+  switch (frequency) {
+    case 'daily':
+      return safe * 30;
+    case 'weekly':
+      return safe * 4.33;
+    case 'yearly':
+      return safe / 12;
+    case 'quarterly':
+      return safe / 3;
+    case 'monthly':
+    default:
+      return safe;
+  }
+}
+
+export function computeMonthlyCommitmentsSummary(params: {
+  accounts: Pick<Account, 'id' | 'type'>[];
+  recurring: { type: string; amount: number; frequency: string; toAccountId?: string }[];
+  subscriptions: { status: string; amount: number; billingCycle: string }[];
+  holdings: { sipAmount?: number }[];
+}): MonthlyCommitmentsSummary {
+  const accountById = new Map(params.accounts.map((a) => [a.id, a]));
+  let monthlyRecurringExpenses = 0;
+  let monthlyDebtTransfers = 0;
+
+  for (const rt of params.recurring) {
+    const monthly = toMonthlyEquivalent(rt.amount, rt.frequency);
+    if (rt.type === 'expense') {
+      monthlyRecurringExpenses += monthly;
+    } else if (rt.type === 'transfer' && rt.toAccountId) {
+      const dst = accountById.get(rt.toAccountId);
+      if (dst && isLiabilityAccountType(dst.type)) {
+        monthlyDebtTransfers += monthly;
+      }
+    }
+  }
+
+  let monthlySubscriptions = 0;
+  let activeSubscriptionCount = 0;
+  for (const sub of params.subscriptions) {
+    if (sub.status === 'active') {
+      activeSubscriptionCount++;
+      monthlySubscriptions += toMonthlyEquivalent(sub.amount, sub.billingCycle);
+    }
+  }
+
+  const monthlySipTotal = params.holdings.reduce(
+    (sum, h) => sum + (h.sipAmount && h.sipAmount > 0 ? h.sipAmount : 0),
+    0
+  );
+
+  const totalEstimatedMonthly =
+    monthlyRecurringExpenses + monthlyDebtTransfers + monthlySubscriptions + monthlySipTotal;
+
+  return {
+    monthlyRecurringExpenses: Math.round(monthlyRecurringExpenses),
+    monthlyDebtTransfers: Math.round(monthlyDebtTransfers),
+    monthlySubscriptions: Math.round(monthlySubscriptions),
+    monthlySipTotal: Math.round(monthlySipTotal),
+    totalEstimatedMonthly: Math.round(totalEstimatedMonthly),
+    activeRecurringCount: params.recurring.length,
+    activeSubscriptionCount,
   };
 }
 

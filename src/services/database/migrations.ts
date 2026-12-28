@@ -1,5 +1,11 @@
 import type * as SQLite from 'expo-sqlite';
+import { mmkv } from '@/lib/storage';
 import { runSplitwiseMigrations } from '@/modules/splitwise/database/splitwise.migration';
+import {
+  CATEGORY_CANONICALIZATION_MMKV_KEY,
+  canonicalizeLegacyCategories,
+  ensureBudgetCategoriesKindColumn,
+} from './category-migration';
 
 export async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
   await db.execAsync(`
@@ -72,7 +78,8 @@ export async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
       icon TEXT NOT NULL DEFAULT 'category',
       budget_limit REAL NOT NULL DEFAULT 0,
       bucket_type TEXT NOT NULL CHECK(bucket_type IN ('needs', 'wants', 'savings')),
-      sort_order INTEGER NOT NULL DEFAULT 0
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      kind TEXT NOT NULL DEFAULT 'expense' CHECK(kind IN ('expense', 'income', 'transfer'))
     );
 
     CREATE TABLE IF NOT EXISTS notifications (
@@ -524,6 +531,23 @@ export async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_reminders_status_date ON reminders(status, remind_at_date ASC);
     CREATE INDEX IF NOT EXISTS idx_reminders_linked ON reminders(linked_type, linked_id);
   `);
+
+  await ensureBudgetCategoriesKindColumn(db);
+  try {
+    const alreadyCanonicalized =
+      mmkv.getString(CATEGORY_CANONICALIZATION_MMKV_KEY) === '1';
+    if (!alreadyCanonicalized) {
+      const existingCats = await db.getFirstAsync<{ count: number }>(
+        'SELECT count(*) as count FROM budget_categories;'
+      );
+      if (existingCats && existingCats.count > 0) {
+        await canonicalizeLegacyCategories(db, { seedMissing: true });
+        mmkv.set(CATEGORY_CANONICALIZATION_MMKV_KEY, '1');
+      }
+    }
+  } catch {
+    // Non-fatal fallback; keeps DB boot resilient
+  }
 }
 
 export async function migrateLegacyBillRemindersToBills(

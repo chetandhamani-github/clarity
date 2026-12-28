@@ -36,7 +36,7 @@ import { useMonthlyTotals, useNetWorthHistory, useTransactions, useCreateTransac
 import { useDoubleBackToExit } from '@/hooks/use-double-back-to-exit';
 import { useNotifications } from '@/hooks/use-notifications';
 import { formatCurrencyPrivacy, formatDate, formatTransactionTime, getCurrencySymbol, getTransactionSign } from '@/utils/format';
-import { summarizeAccounts } from '@/utils/account-metrics';
+import { computeNetWorth } from '@/utils/account-metrics';
 import { getCategoryIcon } from '@/utils/icons';
 import { getTransactionDisplayName, hasMeaningfulMerchant } from '@/utils/transaction-display';
 import { useAppStore } from '@/store/use-app-store';
@@ -238,19 +238,14 @@ export default function DashboardScreen() {
   const showSkeleton = !hasLoadedRef.current && isAnyLoading;
 
   // Calculate Comprehensive Net Worth (Accounts + Investments)
-  const { netBalance: accountsNetWorth } = useMemo(() => summarizeAccounts(accounts), [accounts]);
   const investmentsValue = useMemo(() => {
     if (!portfolioSummary) return 0;
-    if (typeof portfolioSummary.totalHoldingsValue === 'number') {
-      return portfolioSummary.totalHoldingsValue;
-    }
-    return Math.max(
-      0,
-      portfolioSummary.totalPortfolioValue -
-        (portfolioSummary.allocations.find((a) => a.assetClass === 'cash')?.amount || 0)
-    );
+    return portfolioSummary.totalHoldingsValue ?? 0;
   }, [portfolioSummary]);
-  const netWorth = accountsNetWorth + investmentsValue;
+  const { netWorth } = useMemo(
+    () => computeNetWorth(accounts, investmentsValue),
+    [accounts, investmentsValue]
+  );
 
   // Calculate Budget Progress
   const budgetProgress = useMemo(() => {
@@ -269,8 +264,17 @@ export default function DashboardScreen() {
     return { needsSpent, wantsSpent, savingsSpent };
   }, [plan, spending]);
 
-  // Savings calculation: Income - Expenses (from transactions)
-  const savedAmount = Math.max(0, monthlyTotals.income - monthlyTotals.expenses);
+  // True Monthly Savings: treats Investments & Savings allocations as saved rather than wasted
+  const savingsAllocations = useMemo(
+    () =>
+      spending.reduce(
+        (sum, cat) => (cat.bucketType === 'savings' ? sum + cat.spent : sum),
+        0
+      ),
+    [spending]
+  );
+  const operationalExpenses = Math.max(0, monthlyTotals.expenses - savingsAllocations);
+  const savedAmount = Math.max(0, monthlyTotals.income - operationalExpenses);
 
   const needsLimit = plan ? plan.monthlyIncome * (plan.needsPercent / 100) : 0;
   const wantsLimit = plan ? plan.monthlyIncome * (plan.wantsPercent / 100) : 0;
@@ -500,7 +504,7 @@ export default function DashboardScreen() {
                 <View style={styles.snapshotCard}>
                   <Text style={styles.snapshotLabel} numberOfLines={1}>EXPENSES</Text>
                   <Text style={styles.snapshotValue} numberOfLines={1} adjustsFontSizeToFit>
-                    {formatCurrencyPrivacy(monthlyTotals.expenses, hideBalances)}
+                    {formatCurrencyPrivacy(operationalExpenses, hideBalances)}
                   </Text>
                 </View>
                 <View style={styles.snapshotCard}>

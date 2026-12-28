@@ -2,6 +2,7 @@ import { GoogleDrivePromptModal } from '@/components/modals/GoogleDrivePromptMod
 import { NotificationPermissionPromptModal } from '@/components/modals/NotificationPermissionPromptModal';
 import { SmsTransactionPromptModal } from '@/components/modals/SmsTransactionPromptModal';
 import { AlertProvider, AppLockModal, ErrorBoundary, Text, ToastProvider } from '@/components/ui';
+import { ClarityLogo } from '@/components/ui/ClarityLogo';
 import { invalidateAnalyticsAndHealthQueries } from '@/hooks/use-financial-health';
 import { usePushNotifications } from '@/hooks/use-push-notifications';
 import '@/lib/navigation';
@@ -321,7 +322,9 @@ export default function RootLayout() {
                       { backgroundColor: colors.background },
                     ]}
                   >
-                    <MaterialIcons name="security" size={48} color={colors.primary} />
+                    <View style={styles.screenShieldBadge}>
+                      <ClarityLogo size={42} variant="gold" />
+                    </View>
                     <Text style={[styles.screenShieldText, { color: colors.onSurface }]}>
                       Clarity Protected
                     </Text>
@@ -386,8 +389,18 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     zIndex: 99999,
   },
+  screenShieldBadge: {
+    width: 74,
+    height: 74,
+    borderRadius: 22,
+    backgroundColor: '#121214',
+    borderWidth: 1,
+    borderColor: 'rgba(247, 189, 72, 0.28)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   screenShieldText: {
-    marginTop: 12,
+    marginTop: 14,
     ...typography.headlineSm,
   },
 });

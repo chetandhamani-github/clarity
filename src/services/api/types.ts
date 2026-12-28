@@ -257,9 +257,15 @@ export interface ReceiptScanResult {
   confidence: number;
 }
 
+export interface ChatHistoryTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 export interface AiChatPayload {
   message: string;
   financialContextSummary?: string;
+  history?: ChatHistoryTurn[];
 }
 
 export interface AiChatResult {

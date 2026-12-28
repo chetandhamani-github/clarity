@@ -19,9 +19,12 @@ export interface UseMonthlyAiDigestParams {
 }
 
 export interface MonthlyDigestInputs {
+  recordedIncome: number;
   effectiveIncome: number;
   plannedIncome: number;
   expenses: number;
+  operationalExpenses: number;
+  savingsAllocations: number;
   hasActivity: boolean;
   topCategories: string[];
   needsPercent: number;
@@ -56,11 +59,14 @@ export function buildMonthlyDigestInputs(
 
   let needsSpent = 0;
   let wantsSpent = 0;
+  let savingsAllocations = 0;
   for (const item of spending) {
     if (item.bucketType === 'needs') needsSpent += item.spent;
     else if (item.bucketType === 'wants') wantsSpent += item.spent;
+    else if (item.bucketType === 'savings') savingsAllocations += item.spent;
   }
 
+  const operationalExpenses = Math.max(0, expenses - savingsAllocations);
   const denominator = effectiveIncome > 0 ? effectiveIncome : expenses;
   const needsPercent =
     denominator > 0 ? Math.round((needsSpent / denominator) * 1000) / 10 : 0;
@@ -68,7 +74,7 @@ export function buildMonthlyDigestInputs(
     denominator > 0 ? Math.round((wantsSpent / denominator) * 1000) / 10 : 0;
   const savingsPercent =
     effectiveIncome > 0
-      ? Math.max(0, Math.round(((effectiveIncome - expenses) / effectiveIncome) * 1000) / 10)
+      ? Math.max(0, Math.round(((effectiveIncome - operationalExpenses) / effectiveIncome) * 1000) / 10)
       : 0;
 
   const healthSummary = healthReport
@@ -76,9 +82,12 @@ export function buildMonthlyDigestInputs(
     : undefined;
 
   return {
+    recordedIncome,
     effectiveIncome,
     plannedIncome,
     expenses,
+    operationalExpenses,
+    savingsAllocations,
     hasActivity,
     topCategories,
     needsPercent,
@@ -165,7 +174,7 @@ export function useMonthlyAiDigest({
         month,
         year,
         totalIncome: digestInputs.effectiveIncome,
-        totalExpenses: digestInputs.expenses,
+        totalExpenses: digestInputs.operationalExpenses,
         plannedIncome: digestInputs.plannedIncome > 0 ? digestInputs.plannedIncome : undefined,
         currencySymbol: digestInputs.currencySymbol,
         canonicalHealthScore: digestInputs.canonicalHealthScore,

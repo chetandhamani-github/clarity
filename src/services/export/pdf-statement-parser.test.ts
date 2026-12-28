@@ -50,7 +50,7 @@ describe('pdf-statement-parser', () => {
       expect(result.transactions[0].date).toBe('2024-07-01');
       expect(result.transactions[0].amount).toBe(450);
       expect(result.transactions[0].type).toBe('expense');
-      expect(result.transactions[0].category).toBe('Dining');
+      expect(result.transactions[0].category).toBe('Food & Dining');
       expect(result.transactions[0].balance).toBe(124102);
 
       expect(result.transactions[1].date).toBe('2024-07-05');
@@ -95,7 +95,7 @@ describe('pdf-statement-parser', () => {
       expect(result.transactions[1].date).toBe('2024-07-02');
       expect(result.transactions[1].amount).toBe(350);
       expect(result.transactions[1].type).toBe('expense');
-      expect(result.transactions[1].category).toBe('Dining');
+      expect(result.transactions[1].category).toBe('Food & Dining');
     });
 
     it('returns empty transactions when text contains no transaction data', () => {

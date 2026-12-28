@@ -166,12 +166,12 @@ async function prepareTransactionsSchema(db: Database): Promise<void> {
 }
 
 // Date-only values are local calendar days. ISO and SQLite timestamps are instants.
-function localDayExpression(column: 'date' | 't.date'): string {
+export function localDayExpression(column: 'date' | 't.date'): string {
   return `CASE WHEN length(${column}) = 10 THEN ${column} ELSE date(${column}, 'localtime') END`;
 }
 
 const LOCAL_DATE_EXPR_T = localDayExpression('t.date');
-const LOCAL_MONTH_EXPR = `substr(${localDayExpression('date')}, 1, 7)`;
+export const LOCAL_MONTH_EXPR = `substr(${localDayExpression('date')}, 1, 7)`;
 
 function buildTransactionsWhereClause(filters?: Omit<TransactionFilters, 'limit' | 'offset'>): {
   whereClause: string;

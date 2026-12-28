@@ -1,18 +1,24 @@
 package com.homerun.clarity
 import expo.modules.splashscreen.SplashScreenManager
 
+import android.content.Context
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import androidx.appcompat.app.AppCompatDelegate
 
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
 import com.facebook.react.defaults.DefaultReactActivityDelegate
+import com.facebook.react.modules.appearance.AppearanceModule
 
 import expo.modules.ReactActivityDelegateWrapper
 
 class MainActivity : ReactActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
+    // Ensure AppCompat always tracks the OS night mode so Appearance emits changes reliably
+    AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
     // Set the theme to AppTheme BEFORE onCreate to support
     // coloring the background, status bar, and navigation bar.
     // This is required for expo-splash-screen.
@@ -21,6 +27,22 @@ class MainActivity : ReactActivity() {
     SplashScreenManager.registerOnActivity(this)
     // @generated end expo-splashscreen
     super.onCreate(null)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    syncAppearance(this)
+  }
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    syncAppearance(createConfigurationContext(newConfig))
+  }
+
+  private fun syncAppearance(context: Context) {
+    val appearanceModule =
+        reactHost?.currentReactContext?.getNativeModule(AppearanceModule::class.java)
+    appearanceModule?.onConfigurationChanged(context)
   }
 
   /**

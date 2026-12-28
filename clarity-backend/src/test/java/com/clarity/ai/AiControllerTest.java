@@ -100,6 +100,10 @@ class AiControllerTest {
         AiChatRequest request = AiChatRequest.builder()
                 .message("How can I save more?")
                 .financialContextSummary("Income: 50000, Expense: 30000")
+                .history(List.of(
+                        AiChatRequest.ChatTurn.builder().role("user").content("What is my net worth?").build(),
+                        AiChatRequest.ChatTurn.builder().role("assistant").content("Your net worth is ₹1,20,000.").build()
+                ))
                 .build();
 
         AiChatResponse response = AiChatResponse.builder()

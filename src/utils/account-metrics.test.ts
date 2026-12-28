@@ -1,4 +1,6 @@
 import {
+  computeLiquidCash,
+  computeNetWorth,
   computeTransferImpact,
   getAccountTypeShortLabel,
   isLiabilityAccountType,
@@ -98,6 +100,24 @@ describe('account-metrics helpers', () => {
     expect(metrics.totalAssets).toBe(50000);
     expect(metrics.totalLiabilities).toBe(20000);
     expect(metrics.netBalance).toBe(30000);
+  });
+
+  it('nets overdrafts in computeLiquidCash and keeps totalAssets - totalLiabilities === netWorth', () => {
+    const accounts = [
+      makeAccount({ id: 'bank-1', type: 'savings', balance: 50000 }),
+      makeAccount({ id: 'bank-2', type: 'checking', balance: -10000 }),
+      makeAccount({ id: 'loan-1', type: 'loan', balance: -20000 }),
+    ];
+
+    expect(computeLiquidCash(accounts)).toBe(40000);
+    const nw = computeNetWorth(accounts, 120000);
+    expect(nw.liquidCash).toBe(40000);
+    expect(nw.investmentsValue).toBe(120000);
+    expect(nw.accountsNetBalance).toBe(20000);
+    expect(nw.totalAssets).toBe(170000);
+    expect(nw.totalLiabilities).toBe(30000);
+    expect(nw.totalAssets - nw.totalLiabilities).toBe(nw.netWorth);
+    expect(nw.netWorth).toBe(140000);
   });
 });
 

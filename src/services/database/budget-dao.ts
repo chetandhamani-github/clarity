@@ -1,5 +1,13 @@
-import type { BucketType, BudgetCategory, BudgetPlan } from '@/types';
+import type { BucketType, BudgetCategory, BudgetPlan, CategoryKind } from '@/types';
+import {
+  ALL_CANONICAL_CATEGORIES,
+  getFallbackCategoryForKind,
+  normalizeCategoryName,
+  resolveCategoryKind,
+} from '@/constants/categories';
+import { ensureBudgetCategoriesKindColumn } from './category-migration';
 import { getDatabase } from './index';
+import { LOCAL_MONTH_EXPR } from './transaction-dao';
 
 function generateId(): string {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
@@ -38,6 +46,7 @@ interface BudgetCategoryRow {
   budget_limit: number;
   bucket_type: string;
   sort_order: number;
+  kind?: string;
 }
 
 function mapBudgetCategoryRow(row: BudgetCategoryRow): BudgetCategory {
@@ -48,6 +57,7 @@ function mapBudgetCategoryRow(row: BudgetCategoryRow): BudgetCategory {
     limit: row.budget_limit,
     bucketType: row.bucket_type as BucketType,
     sortOrder: row.sort_order,
+    kind: resolveCategoryKind(row.name, row.kind),
   };
 }
 
@@ -112,46 +122,29 @@ export async function upsertBudgetPlan(data: Omit<BudgetPlan, 'id'>): Promise<Bu
   return { id, ...data };
 }
 
-const DEFAULT_CATEGORIES = [
-  { name: 'Groceries', icon: 'local-grocery-store', bucket: 'needs' },
-  { name: 'Rent', icon: 'house', bucket: 'needs' },
-  { name: 'Utilities', icon: 'bolt', bucket: 'needs' },
-  { name: 'Transport', icon: 'directions-car', bucket: 'needs' },
-  { name: 'Health', icon: 'local-hospital', bucket: 'needs' },
-  { name: 'Dining', icon: 'restaurant', bucket: 'wants' },
-  { name: 'Shopping', icon: 'shopping-bag', bucket: 'wants' },
-  { name: 'Entertainment', icon: 'movie', bucket: 'wants' },
-  { name: 'Subscriptions', icon: 'subscriptions', bucket: 'wants' },
-  { name: 'Travel', icon: 'flight', bucket: 'wants' },
-  { name: 'Personal', icon: 'person', bucket: 'wants' },
-  { name: 'Other', icon: 'category', bucket: 'wants' },
-  { name: 'Savings', icon: 'savings', bucket: 'savings' },
-  { name: 'Transfer', icon: 'swap-horiz', bucket: 'savings' },
-  { name: 'Salary', icon: 'attach-money', bucket: 'savings' },
-];
-
-async function seedDefaultCategories(db: any) {
-  let sortOrder = 0;
-  for (const cat of DEFAULT_CATEGORIES) {
+async function seedDefaultCategories(db: ReturnType<typeof getDatabase>) {
+  await ensureBudgetCategoriesKindColumn(db);
+  for (const cat of ALL_CANONICAL_CATEGORIES) {
     const id = generateId();
     await db.runAsync(
-      `INSERT INTO budget_categories (id, name, icon, budget_limit, bucket_type, sort_order)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [id, cat.name, cat.icon, 0, cat.bucket, sortOrder++]
+      `INSERT INTO budget_categories (id, name, icon, budget_limit, bucket_type, sort_order, kind)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [id, cat.name, cat.icon, 0, cat.bucketType, cat.sortOrder, cat.kind]
     );
   }
 }
 
 export async function getAllCategories(): Promise<BudgetCategory[]> {
   const db = getDatabase();
+  await ensureBudgetCategoriesKindColumn(db);
   let rows = await db.getAllAsync<BudgetCategoryRow>(
-    'SELECT * FROM budget_categories ORDER BY bucket_type, sort_order'
+    'SELECT * FROM budget_categories ORDER BY kind, bucket_type, sort_order'
   );
 
   if (rows.length === 0) {
     await seedDefaultCategories(db);
     rows = await db.getAllAsync<BudgetCategoryRow>(
-      'SELECT * FROM budget_categories ORDER BY bucket_type, sort_order'
+      'SELECT * FROM budget_categories ORDER BY kind, bucket_type, sort_order'
     );
   }
 
@@ -160,18 +153,18 @@ export async function getAllCategories(): Promise<BudgetCategory[]> {
 
 export async function getCategoriesByBucket(bucket: BucketType): Promise<BudgetCategory[]> {
   const db = getDatabase();
+  await ensureBudgetCategoriesKindColumn(db);
   let rows = await db.getAllAsync<BudgetCategoryRow>(
-    'SELECT * FROM budget_categories WHERE bucket_type = ? ORDER BY sort_order',
+    "SELECT * FROM budget_categories WHERE bucket_type = ? AND kind = 'expense' ORDER BY sort_order",
     [bucket]
   );
 
   if (rows.length === 0) {
-    // Just in case this is called first
     const all = await db.getAllAsync<BudgetCategoryRow>('SELECT id FROM budget_categories LIMIT 1');
     if (all.length === 0) {
       await seedDefaultCategories(db);
       rows = await db.getAllAsync<BudgetCategoryRow>(
-        'SELECT * FROM budget_categories WHERE bucket_type = ? ORDER BY sort_order',
+        "SELECT * FROM budget_categories WHERE bucket_type = ? AND kind = 'expense' ORDER BY sort_order",
         [bucket]
       );
     }
@@ -182,22 +175,34 @@ export async function getCategoriesByBucket(bucket: BucketType): Promise<BudgetC
 
 export async function insertCategory(data: Omit<BudgetCategory, 'id'>): Promise<BudgetCategory> {
   const db = getDatabase();
+  await ensureBudgetCategoriesKindColumn(db);
   const id = generateId();
+  const kind: CategoryKind = resolveCategoryKind(data.name, data.kind);
 
   await db.runAsync(
-    `INSERT INTO budget_categories (id, name, icon, budget_limit, bucket_type, sort_order)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [id, data.name, data.icon, data.limit, data.bucketType, data.sortOrder]
+    `INSERT INTO budget_categories (id, name, icon, budget_limit, bucket_type, sort_order, kind)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [id, data.name, data.icon, data.limit, data.bucketType, data.sortOrder, kind]
   );
 
-  return { id, ...data };
+  return { id, ...data, kind };
 }
 
 export async function updateCategory(id: string, data: Partial<BudgetCategory>): Promise<void> {
   const db = getDatabase();
+  await ensureBudgetCategoriesKindColumn(db);
+
+  let previousName: string | null = null;
+  if (data.name !== undefined) {
+    const existing = await db.getFirstAsync<{ name: string }>(
+      'SELECT name FROM budget_categories WHERE id = ?',
+      [id]
+    );
+    previousName = existing?.name ?? null;
+  }
 
   const sets: string[] = [];
-  const params: any[] = [];
+  const params: (string | number)[] = [];
 
   if (data.name !== undefined) {
     sets.push('name = ?');
@@ -219,17 +224,60 @@ export async function updateCategory(id: string, data: Partial<BudgetCategory>):
     sets.push('sort_order = ?');
     params.push(data.sortOrder);
   }
+  if (data.kind !== undefined) {
+    sets.push('kind = ?');
+    params.push(data.kind);
+  }
 
   if (sets.length === 0) return;
 
   params.push(id);
 
   await db.runAsync(`UPDATE budget_categories SET ${sets.join(', ')} WHERE id = ?`, params);
+
+  if (previousName && data.name && previousName !== data.name) {
+    await db.runAsync('UPDATE transactions SET category = ? WHERE category = ?', [
+      data.name,
+      previousName,
+    ]);
+    await db.runAsync('UPDATE recurring_transactions SET category = ? WHERE category = ?', [
+      data.name,
+      previousName,
+    ]);
+    await db.runAsync('UPDATE merchant_category_rules SET category = ? WHERE category = ?', [
+      data.name,
+      previousName,
+    ]);
+  }
 }
 
 export async function deleteCategory(id: string): Promise<void> {
   const db = getDatabase();
+  const existing = await db.getFirstAsync<{ name: string; kind?: string }>(
+    'SELECT name, kind FROM budget_categories WHERE id = ?',
+    [id]
+  );
+
   await db.runAsync('DELETE FROM budget_categories WHERE id = ?', [id]);
+
+  if (existing?.name) {
+    const kind = resolveCategoryKind(existing.name, existing.kind);
+    const fallback = getFallbackCategoryForKind(kind);
+    if (existing.name !== fallback) {
+      await db.runAsync('UPDATE transactions SET category = ? WHERE category = ?', [
+        fallback,
+        existing.name,
+      ]);
+      await db.runAsync('UPDATE recurring_transactions SET category = ? WHERE category = ?', [
+        fallback,
+        existing.name,
+      ]);
+      await db.runAsync('UPDATE merchant_category_rules SET category = ? WHERE category = ?', [
+        fallback,
+        existing.name,
+      ]);
+    }
+  }
 }
 
 export async function getSpentByCategory(
@@ -245,7 +293,7 @@ export async function getSpentByCategory(
     `SELECT category, amount, splits_json
      FROM transactions
      WHERE type = 'expense'
-       AND (CASE WHEN date LIKE '%T%' THEN SUBSTR(date(date, 'localtime'), 1, 7) ELSE SUBSTR(date, 1, 7) END) = ?`,
+       AND (${LOCAL_MONTH_EXPR}) = ?`,
     [datePrefix]
   );
 
@@ -257,7 +305,8 @@ export async function getSpentByCategory(
         if (Array.isArray(splits) && splits.length > 0) {
           for (const s of splits) {
             if (s.category && s.amount) {
-              result[s.category] = (result[s.category] || 0) + Number(s.amount);
+              const norm = normalizeCategoryName(String(s.category), 'expense');
+              result[norm] = (result[norm] || 0) + Number(s.amount);
             }
           }
           continue;
@@ -266,7 +315,8 @@ export async function getSpentByCategory(
         // Fallback to row.category
       }
     }
-    result[row.category] = (result[row.category] || 0) + row.amount;
+    const norm = normalizeCategoryName(row.category, 'expense');
+    result[norm] = (result[norm] || 0) + row.amount;
   }
 
   return result;

@@ -1,4 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { normalizeCategoryName, resolveCategoryKind } from '@/constants/categories';
+import { getCategoryIcon } from '@/utils/icons';
 import type { BudgetPlan, BudgetCategory, CategorySpending } from '@/types';
 import {
   getBudgetPlanForMonth,
@@ -133,10 +135,13 @@ export function useCategorySpending(month: number, year: number) {
     queryKey: ['categorySpending', month, year],
     queryFn: async () => {
       const categories = await getAllCategories();
+      const expenseCategories = categories.filter(
+        (cat) => resolveCategoryKind(cat.name, cat.kind) === 'expense'
+      );
       const spentDict = await getSpentByCategory(month, year);
-      const categoryNamesSet = new Set(categories.map((c) => c.name));
+      const categoryNamesSet = new Set(expenseCategories.map((c) => c.name));
 
-      const spendingData: CategorySpending[] = categories.map((cat) => ({
+      const spendingData: CategorySpending[] = expenseCategories.map((cat) => ({
         id: cat.id,
         category: cat.name,
         icon: cat.icon,
@@ -145,16 +150,18 @@ export function useCategorySpending(month: number, year: number) {
         bucketType: cat.bucketType,
       }));
 
-      // Include any spending logged under categories not in predefined categories
+      // Include any spending logged under custom/removed expense categories
       for (const [catName, spentAmount] of Object.entries(spentDict)) {
-        if (!categoryNamesSet.has(catName) && spentAmount > 0) {
+        const normalized = normalizeCategoryName(catName, 'expense');
+        if (!categoryNamesSet.has(normalized) && spentAmount > 0) {
           spendingData.push({
-            category: catName,
-            icon: 'category',
+            category: normalized,
+            icon: getCategoryIcon(normalized),
             limit: 0,
             spent: spentAmount,
             bucketType: 'wants',
           });
+          categoryNamesSet.add(normalized);
         }
       }
 

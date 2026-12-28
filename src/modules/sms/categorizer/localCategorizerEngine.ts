@@ -1,4 +1,5 @@
 import type { ExtractedTransaction, SmsClassification } from '@/modules/sms/types';
+import { normalizeCategoryName } from '@/constants/categories';
 
 export interface CategoryRule {
   pattern: RegExp | string;
@@ -68,6 +69,23 @@ export class LocalCategorizerEngine {
     'shoppers stop',
   ];
 
+  private static readonly TRAVEL_MERCHANTS = [
+    'irctc',
+    'makemytrip',
+    'goibibo',
+    'cleartrip',
+    'yatra',
+    'easemytrip',
+    'indigo',
+    'air india',
+    'spicejet',
+    'akasa',
+    'vistara',
+    'oyo',
+    'airbnb',
+    'booking.com',
+  ];
+
   private static readonly TRANSPORT_MERCHANTS = [
     'uber',
     'ola',
@@ -77,14 +95,6 @@ export class LocalCategorizerEngine {
     'hpcl',
     'bpcl',
     'shell petrol',
-    'irctc',
-    'makemytrip',
-    'goibibo',
-    'cleartrip',
-    'yatra',
-    'indigo',
-    'air india',
-    'spicejet',
     'metro',
     'fastag',
     'toll',
@@ -190,15 +200,20 @@ export class LocalCategorizerEngine {
       'kirana', 'mart', 'bazaar', 'supermarket', 'hypermarket', 'provisions', 'dairy',
       'vegetable', 'fruits', 'organics', 'grocer', 'store', 'dryfruits',
     ],
-    'Health & Fitness': [
+    'Health': [
       'medical', 'medicals', 'pharmacy', 'pharma', 'druggist', 'clinic', 'hospital',
       'healthcare', 'diagnostic', 'pathology', 'lab', 'dental', 'gym', 'fitness',
-      'crossfit', 'yoga', 'wellness', 'spa', 'salon', 'barber',
+      'crossfit', 'yoga', 'wellness',
     ],
-    'Transportation': [
+    'Personal Care': [
+      'salon', 'barber', 'spa', 'grooming', 'parlour', 'parlor', 'beauty', 'cosmetics',
+    ],
+    'Travel': [
+      'flight', 'airways', 'airline', 'railway', 'irctc', 'resort', 'airfare', 'trip',
+    ],
+    'Transport': [
       'fuel', 'petrol', 'diesel', 'cng', 'hpcl', 'bpcl', 'ioc', 'indian oil', 'shell',
-      'auto', 'cabs', 'taxi', 'ride', 'metro', 'railway', 'irctc', 'toll', 'fastag',
-      'parking', 'flight', 'airways', 'airline', 'transit',
+      'auto', 'cabs', 'taxi', 'ride', 'metro', 'toll', 'fastag', 'parking', 'transit',
     ],
     'Shopping': [
       'retail', 'fashions', 'fashion', 'clothing', 'garments', 'textiles', 'silks',
@@ -207,7 +222,10 @@ export class LocalCategorizerEngine {
     ],
     'Entertainment': [
       'cinema', 'cinemas', 'theatre', 'theater', 'movie', 'multiplex', 'gaming',
-      'amusement', 'resort', 'club', 'concert', 'events', 'ott',
+      'amusement', 'club', 'concert', 'events',
+    ],
+    'Subscriptions': [
+      'ott', 'streaming', 'subscription',
     ],
     'Bills & Utilities': [
       'electricity', 'power', 'bescom', 'energy', 'water', 'gas', 'broadband',
@@ -217,7 +235,7 @@ export class LocalCategorizerEngine {
       'mutual fund', 'stocks', 'securities', 'invest', 'wealth', 'gold', 'bullion',
       'capital', 'brokerage',
     ],
-    'Rent & Housing': [
+    'Housing': [
       'maintenance', 'society', 'apartment', 'realty', 'builders', 'housing', 'flat', 'property',
     ],
     'Education': [
@@ -267,14 +285,16 @@ export class LocalCategorizerEngine {
   ): string {
     const merchantLower = transaction.merchant.toLowerCase();
 
+    const txType = transaction.type === 'CREDIT' ? 'income' : 'expense';
+
     // 1. Check custom user rules first
     for (const rule of this.customRules) {
       if (typeof rule.pattern === 'string') {
         if (merchantLower.includes(rule.pattern.toLowerCase())) {
-          return rule.category;
+          return normalizeCategoryName(rule.category, txType);
         }
       } else if (rule.pattern.test(merchantLower)) {
-        return rule.category;
+        return normalizeCategoryName(rule.category, txType);
       }
     }
 
@@ -302,8 +322,12 @@ export class LocalCategorizerEngine {
       return 'Subscriptions';
     }
 
+    if (this.TRAVEL_MERCHANTS.some((m) => merchantLower.includes(m))) {
+      return 'Travel';
+    }
+
     if (this.TRANSPORT_MERCHANTS.some((m) => merchantLower.includes(m))) {
-      return 'Transportation';
+      return 'Transport';
     }
 
     if (this.SHOPPING_MERCHANTS.some((m) => merchantLower.includes(m))) {
@@ -315,7 +339,7 @@ export class LocalCategorizerEngine {
     }
 
     if (this.HEALTH_MERCHANTS.some((m) => merchantLower.includes(m))) {
-      return 'Health & Fitness';
+      return 'Health';
     }
 
     if (this.INVESTMENT_MERCHANTS.some((m) => merchantLower.includes(m))) {
@@ -323,7 +347,7 @@ export class LocalCategorizerEngine {
     }
 
     if (this.HOUSING_MERCHANTS.some((m) => merchantLower.includes(m))) {
-      return 'Rent & Housing';
+      return 'Housing';
     }
 
     // 4. Semantic token clustering analysis for unlisted/local vendors
@@ -353,6 +377,6 @@ export class LocalCategorizerEngine {
     }
 
     // 6. Default by direction
-    return transaction.type === 'CREDIT' ? 'Income' : 'General';
+    return transaction.type === 'CREDIT' ? 'Other Income' : 'Other';
   }
 }

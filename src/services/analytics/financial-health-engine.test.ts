@@ -1,7 +1,12 @@
 import { computeFinancialHealthScore } from './financial-health-engine';
 import { getAllAccounts } from '../database/account-dao';
 import { getMonthlyReports, getMonthlyTotals } from '../database/transaction-dao';
-import { getBudgetPlanForMonth, getCurrentBudgetPlan } from '../database/budget-dao';
+import {
+  getAllCategories,
+  getBudgetPlanForMonth,
+  getCurrentBudgetPlan,
+  getSpentByCategory,
+} from '../database/budget-dao';
 import { getActiveDebtList } from '../debt/debt-payoff-service';
 
 jest.mock('../database/account-dao', () => ({
@@ -16,6 +21,8 @@ jest.mock('../database/transaction-dao', () => ({
 jest.mock('../database/budget-dao', () => ({
   getCurrentBudgetPlan: jest.fn(),
   getBudgetPlanForMonth: jest.fn(),
+  getSpentByCategory: jest.fn().mockResolvedValue({}),
+  getAllCategories: jest.fn().mockResolvedValue([]),
 }));
 
 jest.mock('../debt/debt-payoff-service', () => ({
@@ -156,5 +163,29 @@ describe('computeFinancialHealthScore', () => {
     expect(report.month).toBe(5);
     expect(report.year).toBe(2025);
     expect(report.effectiveIncome).toBe(70000);
+  });
+
+  it('nets checking overdrafts and treats Investments/Savings allocations as saved instead of spent', async () => {
+    (getAllAccounts as jest.Mock).mockResolvedValue([
+      { id: '1', name: 'Savings', type: 'savings', balance: 50000, institution: '', lastFour: '' },
+      { id: '2', name: 'Checking', type: 'checking', balance: -10000, institution: '', lastFour: '' },
+    ]);
+    (getMonthlyTotals as jest.Mock).mockResolvedValue({ income: 100000, expenses: 60000 });
+    (getAllCategories as jest.Mock).mockResolvedValue([
+      { id: 'c1', name: 'Investments', icon: 'trending-up', limit: 0, bucketType: 'savings', sortOrder: 1, kind: 'expense' },
+    ]);
+    (getSpentByCategory as jest.Mock).mockResolvedValue({
+      Housing: 40000,
+      Investments: 20000,
+    });
+
+    const report = await computeFinancialHealthScore();
+
+    expect(report.savingsAllocations).toBe(20000);
+    expect(report.operationalExpenses).toBe(40000);
+    // True savings = 100000 - 40000 = 60% (not 40%!)
+    expect(report.pillars.savingsRate.metricValue).toBe('60%');
+    // Liquid = 50000 - 10000 = 40000; daily burn = 40000 / 30 -> 30 Days
+    expect(report.pillars.runway.metricValue).toBe('30 Days');
   });
 });

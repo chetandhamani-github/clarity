@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Platform, DeviceEventEmitter } from 'react-native';
+import { DeviceEventEmitter } from 'react-native';
 import * as Device from 'expo-device';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { useRouter } from 'expo-router';
@@ -31,15 +31,6 @@ if (!isExpoGo) {
 
 async function setupChannelsAsync(): Promise<void> {
   await setupNotificationChannelsAndCategories().catch(() => {});
-
-  if (Platform.OS === 'android' && Notifications) {
-    await Notifications.setNotificationChannelAsync('default', {
-      name: 'default',
-      importance: Notifications.AndroidImportance.MAX,
-      vibrationPattern: [0, 250, 250, 250],
-      lightColor: '#FF231F7C',
-    }).catch(() => {});
-  }
 }
 
 async function registerForPushNotificationsAsync(allowPrompt: boolean): Promise<string | undefined> {

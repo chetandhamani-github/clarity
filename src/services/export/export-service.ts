@@ -4,6 +4,8 @@ import {
     getSpentByCategory,
 } from '@/services/database/budget-dao';
 import { getGoals } from '@/services/database/goal-dao';
+import { getAllInvestmentHoldings } from '@/services/database/investment-dao';
+import { computeNetWorth } from '@/utils/account-metrics';
 import {
     getMonthlyTotals,
     getTopMerchants,
@@ -149,13 +151,15 @@ export async function exportFinancialSummaryReport(
     });
 
     const accounts = await getAllAccounts();
+    const holdings = await getAllInvestmentHoldings().catch(() => []);
+    const holdingsValue = holdings.reduce((sum, h) => sum + (h.currentValue || 0), 0);
     const totals = await getMonthlyTotals(m, y);
     const spending = await getSpentByCategory(m, y);
     const topMerchants = await getTopMerchants(m, y, 10);
     const goals = await getGoals();
     const sym = getCurrencySymbol();
 
-    const netWorth = accounts.reduce((sum, a) => sum + a.balance, 0);
+    const { netWorth } = computeNetWorth(accounts, holdingsValue);
     const cashFlow = totals.income - totals.expenses;
     const savingsRate = totals.income > 0 ? ((cashFlow / totals.income) * 100).toFixed(1) : '0';
 
@@ -167,6 +171,9 @@ export async function exportFinancialSummaryReport(
     report += `1. EXECUTIVE SNAPSHOT\n`;
     report += `-------------------------------------------------\n`;
     report += `Total Net Worth : ${sym}${netWorth.toLocaleString()}\n`;
+    if (holdingsValue > 0) {
+      report += `Investments     : ${sym}${holdingsValue.toLocaleString()}\n`;
+    }
     report += `Monthly Income  : ${sym}${totals.income.toLocaleString()}\n`;
     report += `Monthly Expenses: ${sym}${totals.expenses.toLocaleString()}\n`;
     report += `Net Cash Flow   : ${cashFlow >= 0 ? '+' : ''}${sym}${cashFlow.toLocaleString()}\n`;

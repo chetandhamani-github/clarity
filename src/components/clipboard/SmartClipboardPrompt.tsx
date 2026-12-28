@@ -2,6 +2,7 @@ import { Text, useToast } from '@/components/ui';
 import { useAccounts } from '@/hooks/use-accounts';
 import { useSafeInsets } from '@/hooks/use-safe-insets';
 import { useCreateTransaction } from '@/hooks/use-transactions';
+import { LocalCategorizerEngine } from '@/modules/sms/categorizer/localCategorizerEngine';
 import { ParsedPaymentIntent, parsePaymentClipboard } from '@/services/clipboard/payment-clipboard-parser';
 import { useAppStore } from '@/store/use-app-store';
 import { radius, ThemeColors, typography, useTheme } from '@/theme';
@@ -130,7 +131,10 @@ export function SmartClipboardPrompt() {
         amount: intent.amount,
         type: 'expense',
         merchant: intent.merchant,
-        category: 'Dining', // Smart rules engine will automatically override if a rule matches!
+        category: LocalCategorizerEngine.categorize({
+          merchant: intent.merchant,
+          type: 'DEBIT',
+        }), // Smart rules engine will automatically override if a rule matches!
         date: intent.dateStr === formatLocalDate(new Date()) ? new Date().toISOString() : intent.dateStr,
         isRecurring: false,
         note: intent.upiRef ? `UPI Ref: ${intent.upiRef}` : 'Logged via Quick Clipboard',

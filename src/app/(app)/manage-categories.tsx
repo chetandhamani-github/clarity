@@ -21,6 +21,12 @@ import {
   useDeleteCategory,
 } from '@/hooks/use-budget';
 import { formatCurrency, getCurrencySymbol } from '@/utils/format';
+import {
+  getFallbackCategoryForKind,
+  normalizeCategoryName,
+  resolveCategoryKind,
+  type CategoryKind,
+} from '@/constants/categories';
 import type { BudgetCategory, BucketType } from '@/types';
 
 type MaterialIconName = keyof typeof MaterialIcons.glyphMap;
@@ -72,25 +78,30 @@ export default function ManageCategoriesScreen() {
   const updateCategoryMutation = useUpdateCategory();
   const deleteCategoryMutation = useDeleteCategory();
 
+  const [activeKind, setActiveKind] = useState<'expense' | 'income'>('expense');
   const [activeFilter, setActiveFilter] = useState<'all' | BucketType>('all');
   const [modalVisible, setModalVisible] = useState(false);
   const [editingCategory, setEditingCategory] = useState<BudgetCategory | null>(null);
 
   // Form states
   const [name, setName] = useState('');
+  const [categoryKind, setCategoryKind] = useState<CategoryKind>('expense');
   const [bucketType, setBucketType] = useState<BucketType>('needs');
   const [limit, setLimit] = useState('');
   const [selectedIcon, setSelectedIcon] = useState<MaterialIconName>('category');
 
   const filteredCategories = categories.filter((cat) => {
-    if (activeFilter === 'all') return true;
+    const kind = resolveCategoryKind(cat.name, cat.kind);
+    if (kind !== activeKind) return false;
+    if (activeKind === 'income' || activeFilter === 'all') return true;
     return cat.bucketType === activeFilter;
   });
 
   const openCreateModal = () => {
     setEditingCategory(null);
     setName('');
-    setBucketType('needs');
+    setCategoryKind(activeKind);
+    setBucketType(activeKind === 'income' ? 'savings' : 'needs');
     setLimit('');
     setSelectedIcon('category');
     setModalVisible(true);
@@ -99,6 +110,7 @@ export default function ManageCategoriesScreen() {
   const openEditModal = (cat: BudgetCategory) => {
     setEditingCategory(cat);
     setName(cat.name);
+    setCategoryKind(resolveCategoryKind(cat.name, cat.kind));
     setBucketType(cat.bucketType);
     setLimit(cat.limit > 0 ? cat.limit.toString() : '');
     setSelectedIcon((cat.icon as MaterialIconName) || 'category');
@@ -112,14 +124,31 @@ export default function ManageCategoriesScreen() {
       return;
     }
 
-    const numLimit = parseFloat(limit) || 0;
+    const normalizedCandidate = normalizeCategoryName(
+      trimmedName,
+      categoryKind === 'income' ? 'income' : 'expense'
+    ).toLowerCase();
+    const duplicate = categories.find(
+      (cat) =>
+        cat.id !== editingCategory?.id &&
+        (cat.name.trim().toLowerCase() === trimmedName.toLowerCase() ||
+          cat.name.trim().toLowerCase() === normalizedCandidate)
+    );
+    if (duplicate) {
+      showToast(`"${duplicate.name}" already exists`, 'error');
+      return;
+    }
+
+    const effectiveBucket: BucketType = categoryKind === 'income' ? 'savings' : bucketType;
+    const numLimit = categoryKind === 'income' ? 0 : parseFloat(limit) || 0;
 
     if (editingCategory) {
       updateCategoryMutation.mutate(
         editingCategory.id,
         {
           name: trimmedName,
-          bucketType,
+          kind: categoryKind,
+          bucketType: effectiveBucket,
           limit: numLimit,
           icon: selectedIcon,
         },
@@ -134,7 +163,8 @@ export default function ManageCategoriesScreen() {
       createCategoryMutation.mutate(
         {
           name: trimmedName,
-          bucketType,
+          kind: categoryKind,
+          bucketType: effectiveBucket,
           limit: numLimit,
           icon: selectedIcon,
           sortOrder: categories.length,
@@ -150,18 +180,28 @@ export default function ManageCategoriesScreen() {
   };
 
   const handleDelete = (cat: BudgetCategory) => {
-    showAlert('Delete Category', `Are you sure you want to delete "${cat.name}"?`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: () => {
-          deleteCategoryMutation.mutate(cat.id, {
-            onSuccess: () => showToast(`Deleted "${cat.name}"`, 'info'),
-          });
+    const kind = resolveCategoryKind(cat.name, cat.kind);
+    const fallback = getFallbackCategoryForKind(kind);
+    if (cat.name === fallback) {
+      showToast(`"${fallback}" is required as the default category`, 'info');
+      return;
+    }
+    showAlert(
+      'Delete Category',
+      `Delete "${cat.name}"? Existing transactions and rules will be moved to "${fallback}".`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            deleteCategoryMutation.mutate(cat.id, {
+              onSuccess: () => showToast(`Deleted "${cat.name}" (moved to ${fallback})`, 'info'),
+            });
+          },
         },
-      },
-    ]);
+      ]
+    );
   };
 
   return (
@@ -179,19 +219,22 @@ export default function ManageCategoriesScreen() {
         }
       />
 
-      {/* Filter Tabs */}
+      {/* Expense / Income Toggle */}
       <View style={[styles.tabBar, { borderBottomColor: colors.surfaceVariant }]}>
-        {(['all', 'needs', 'wants', 'savings'] as const).map((tab) => {
-          const isActive = activeFilter === tab;
+        {(['expense', 'income'] as const).map((kind) => {
+          const isActive = activeKind === kind;
           return (
             <TouchableOpacity
-              key={tab}
+              key={kind}
               style={[
                 styles.tabItem,
                 { backgroundColor: colors.surfaceContainerLow },
                 isActive && { backgroundColor: colors.primary },
               ]}
-              onPress={() => setActiveFilter(tab)}
+              onPress={() => {
+                setActiveKind(kind);
+                setActiveFilter('all');
+              }}
             >
               <Text
                 style={[
@@ -200,12 +243,42 @@ export default function ManageCategoriesScreen() {
                   isActive && { color: colors.onPrimary },
                 ]}
               >
-                {tab.toUpperCase()}
+                {kind === 'expense' ? 'EXPENSES' : 'INCOME'}
               </Text>
             </TouchableOpacity>
           );
         })}
       </View>
+
+      {/* Bucket Filter Tabs (Expense categories only) */}
+      {activeKind === 'expense' && (
+        <View style={[styles.tabBar, { borderBottomColor: colors.surfaceVariant }]}>
+          {(['all', 'needs', 'wants', 'savings'] as const).map((tab) => {
+            const isActive = activeFilter === tab;
+            return (
+              <TouchableOpacity
+                key={tab}
+                style={[
+                  styles.tabItem,
+                  { backgroundColor: colors.surfaceContainerLow },
+                  isActive && { backgroundColor: colors.primaryContainer },
+                ]}
+                onPress={() => setActiveFilter(tab)}
+              >
+                <Text
+                  style={[
+                    styles.tabText,
+                    { color: colors.onSurfaceVariant },
+                    isActive && { color: colors.onPrimaryContainer },
+                  ]}
+                >
+                  {tab.toUpperCase()}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      )}
 
       <ScrollView
         style={styles.scrollView}
@@ -343,63 +416,66 @@ export default function ManageCategoriesScreen() {
                 />
               </View>
 
-              {/* Bucket Selection */}
-              <View style={styles.formGroup}>
-                <Text style={[styles.formLabel, { color: colors.onSurfaceVariant }]}>Budget Bucket*</Text>
-                <View style={styles.bucketRow}>
-                  {BUCKET_OPTIONS.map((opt) => {
-                    const isSelected = bucketType === opt.value;
-                    return (
-                      <TouchableOpacity
-                        key={opt.value}
-                        style={[
-                          styles.bucketChoice,
-                          {
-                            borderColor: colors.surfaceVariant,
-                            backgroundColor: colors.surfaceContainerLow,
-                          },
-                          isSelected && {
-                            borderColor: opt.color,
-                            backgroundColor: opt.color + '15',
-                          },
-                        ]}
-                        onPress={() => setBucketType(opt.value)}
-                      >
-                        <Text
-                          style={[
-                            styles.bucketChoiceText,
-                            { color: colors.onSurfaceVariant },
-                            isSelected && styles.bucketChoiceTextSelected,
-                            isSelected && { color: opt.color },
-                          ]}
-                        >
-                          {opt.label}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-              </View>
+              {/* Bucket & Limit (Expense categories only) */}
+              {categoryKind === 'expense' && (
+                <>
+                  <View style={styles.formGroup}>
+                    <Text style={[styles.formLabel, { color: colors.onSurfaceVariant }]}>Budget Bucket*</Text>
+                    <View style={styles.bucketRow}>
+                      {BUCKET_OPTIONS.map((opt) => {
+                        const isSelected = bucketType === opt.value;
+                        return (
+                          <TouchableOpacity
+                            key={opt.value}
+                            style={[
+                              styles.bucketChoice,
+                              {
+                                borderColor: colors.surfaceVariant,
+                                backgroundColor: colors.surfaceContainerLow,
+                              },
+                              isSelected && {
+                                borderColor: opt.color,
+                                backgroundColor: opt.color + '15',
+                              },
+                            ]}
+                            onPress={() => setBucketType(opt.value)}
+                          >
+                            <Text
+                              style={[
+                                styles.bucketChoiceText,
+                                { color: colors.onSurfaceVariant },
+                                isSelected && styles.bucketChoiceTextSelected,
+                                isSelected && { color: opt.color },
+                              ]}
+                            >
+                              {opt.label}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
 
-              {/* Monthly Limit */}
-              <View style={styles.formGroup}>
-                <Text style={[styles.formLabel, { color: colors.onSurfaceVariant }]}>Monthly Budget Limit (Optional)</Text>
-                <TextInput
-                  style={[
-                    styles.input,
-                    {
-                      backgroundColor: colors.surfaceContainerLow,
-                      borderColor: colors.surfaceVariant,
-                      color: colors.onSurface,
-                    },
-                  ]}
-                  placeholder={`${getCurrencySymbol()} 0.00`}
-                  placeholderTextColor={colors.onSurfaceVariant}
-                  keyboardType="numeric"
-                  value={limit}
-                  onChangeText={setLimit}
-                />
-              </View>
+                  <View style={styles.formGroup}>
+                    <Text style={[styles.formLabel, { color: colors.onSurfaceVariant }]}>Monthly Budget Limit (Optional)</Text>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        {
+                          backgroundColor: colors.surfaceContainerLow,
+                          borderColor: colors.surfaceVariant,
+                          color: colors.onSurface,
+                        },
+                      ]}
+                      placeholder={`${getCurrencySymbol()} 0.00`}
+                      placeholderTextColor={colors.onSurfaceVariant}
+                      keyboardType="numeric"
+                      value={limit}
+                      onChangeText={setLimit}
+                    />
+                  </View>
+                </>
+              )}
 
               {/* Icon Palette */}
               <View style={styles.formGroup}>

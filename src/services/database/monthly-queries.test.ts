@@ -50,11 +50,11 @@ describe('monthly SQL queries', () => {
     expect(params).toEqual(['2026-11', 5]);
   });
 
-  it('getSpentByCategory uses single-month localtime CASE expression', async () => {
+  it('getSpentByCategory uses the exact same localtime CASE expression as getMonthlyTotals', async () => {
     await getSpentByCategory(11, 2026);
 
     const [sql, params] = mockDb.getAllAsync.mock.calls[0];
-    expect(sql).toContain("WHEN date LIKE '%T%' THEN SUBSTR(date(date, 'localtime'), 1, 7)");
+    expect(sql).toContain("CASE WHEN length(date) = 10 THEN date ELSE date(date, 'localtime') END");
     expect(sql).not.toContain(' OR ');
     expect(params).toEqual(['2026-11']);
   });

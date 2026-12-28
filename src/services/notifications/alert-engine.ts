@@ -1,4 +1,5 @@
 import { DeviceEventEmitter } from 'react-native';
+import { normalizeCategoryName } from '@/constants/categories';
 import { getDatabase } from '@/services/database';
 import { insertNotification } from '@/services/database/notification-dao';
 import { getGoalById } from '@/services/database/goal-dao';
@@ -59,12 +60,13 @@ export async function evaluateCategoryBudgetAlert(
 
   try {
     const db = getDatabase();
+    const normalizedCat = normalizeCategoryName(categoryNameInput, 'expense');
     const monthStr = month.toString().padStart(2, '0');
     const datePrefix = `${year}-${monthStr}`;
 
     const categoryRow = await db.getFirstAsync<{ id: string; name: string; budget_limit: number }>(
       'SELECT id, name, budget_limit FROM budget_categories WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))',
-      [categoryNameInput]
+      [normalizedCat]
     );
 
     if (categoryRow && categoryRow.budget_limit > 0) {
@@ -283,6 +285,8 @@ export async function checkUpcomingBillReminders(
             description: `Scheduled ${formatCurrency(bill.amount)} due on ${bill.next_process_date}.`,
             type: 'bill',
             actionUrl: '/(app)/(tabs)/transactions',
+            // OS trigger owned by ReminderScheduler prevents duplicate burst on app launch
+            notifySystem: false,
           });
           DeviceEventEmitter.emit('notificationsUpdated');
         }
@@ -328,6 +332,8 @@ export async function checkUpcomingBillReminders(
             description: `Your ${sub.name} subscription (${formatCurrency(sub.amount)}) is scheduled to renew on ${sub.next_renewal_date}.`,
             type: 'bill',
             actionUrl: '/(app)/bills',
+            // OS trigger owned by ReminderScheduler prevents duplicate burst on app launch
+            notifySystem: false,
           });
           DeviceEventEmitter.emit('notificationsUpdated');
         }
@@ -416,6 +422,8 @@ export async function checkUpcomingGoalDeadlines(): Promise<void> {
           description: `Target date is ${g.target_date}. You are ${formatCurrency(remaining)} away from your target.`,
           type: 'milestone',
           actionUrl: `/(app)/goal-details?id=${g.id}`,
+          // OS trigger owned by ReminderScheduler prevents duplicate burst on app launch
+          notifySystem: false,
         });
         DeviceEventEmitter.emit('notificationsUpdated');
       }
@@ -526,6 +534,8 @@ export async function evaluateAccountBalanceAlerts(account: {
                 description: `Payment of ${formatCurrency(Math.abs(account.balance))} is due ${daysUntilDue === 0 ? 'today' : `in ${daysUntilDue} day${daysUntilDue > 1 ? 's' : ''}`}.`,
                 type: 'alert',
                 actionUrl: '/(app)/(tabs)/accounts',
+                // OS trigger owned by ReminderScheduler prevents duplicate burst on app launch
+                notifySystem: false,
               });
               DeviceEventEmitter.emit('notificationsUpdated');
             }

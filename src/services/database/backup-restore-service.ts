@@ -1112,6 +1112,9 @@ export async function restoreDatabaseFromSnapshot(payload: ClarityBackupPayload)
       await migrateLegacyBillRemindersToBills(db);
       await cleanupRedundantLegacyBillReminders(db);
 
+      const { canonicalizeLegacyCategories } = await import('./category-migration');
+      await canonicalizeLegacyCategories(db, { seedMissing: false });
+
       const { BillsRepository } = await import('@/modules/bills/database/bills.repository');
       BillsRepository.resetSchemaCache();
 

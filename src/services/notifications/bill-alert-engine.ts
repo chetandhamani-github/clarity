@@ -2,6 +2,7 @@ import { BillsRepository } from '@/modules/bills/database/bills.repository';
 import { formatCurrency } from '@/utils/format';
 import { useAppStore } from '@/store/use-app-store';
 import {
+  NOTIFICATION_ACCENT_COLOR,
   NOTIFICATION_CATEGORIES,
   NOTIFICATION_CHANNELS,
 } from '@/services/notifications/system-notification';
@@ -166,6 +167,7 @@ export class BillAlertEngine {
           categoryIdentifier: NOTIFICATION_CATEGORIES.BILL_REMINDER,
           data: { billId: bill.id, url: '/(app)/bills', actionUrl: '/(app)/bills' },
           sound: true,
+          color: NOTIFICATION_ACCENT_COLOR,
         },
         trigger: {
           type: dateTriggerType,
@@ -266,6 +268,7 @@ export class BillAlertEngine {
           categoryIdentifier: NOTIFICATION_CATEGORIES.BILL_REMINDER,
           data: { billId: bill.id, url: '/(app)/bills', actionUrl: '/(app)/bills' },
           sound: true,
+          color: NOTIFICATION_ACCENT_COLOR,
         },
         trigger: {
           type: dateTriggerType,

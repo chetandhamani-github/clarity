@@ -382,7 +382,7 @@ function WealthPortfolioCardComponent({
             </View>
             <Text style={styles.portfolioCardSubtitle} numberOfLines={1}>
               {portfolioSummary && portfolioSummary.holdingsCount > 0
-                ? `${portfolioSummary.holdingsCount} assets • ${formatCurrencyPrivacy(portfolioSummary.totalPortfolioValue, false, hideBalances)}`
+                ? `${portfolioSummary.holdingsCount} assets • ${formatCurrencyPrivacy(portfolioSummary.totalHoldingsValue, false, hideBalances)}`
                 : 'Track Mutual Funds, Stocks, FDs, Gold & SIPs'}
             </Text>
           </View>

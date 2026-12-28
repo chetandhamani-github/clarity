@@ -3,6 +3,7 @@ import { getAllAccounts } from '@/services/database/account-dao';
 import { getGoals } from '@/services/database/goal-dao';
 import { BillAlertEngine } from '@/services/notifications/bill-alert-engine';
 import {
+  NOTIFICATION_ACCENT_COLOR,
   NOTIFICATION_CATEGORIES,
   NOTIFICATION_CHANNELS,
 } from '@/services/notifications/system-notification';
@@ -15,6 +16,7 @@ import type { Reminder } from '../types/reminder.types';
 export const REMINDER_TRIGGER_PREFIXES = {
   CUSTOM: 'reminder-',
   BILL: 'bill-reminder-',
+  RECURRING: 'recurring-reminder-',
   SUBSCRIPTION: 'sub-reminder-',
   CREDIT_CARD: 'cc-reminder-',
   GOAL: 'goal-reminder-',
@@ -199,6 +201,7 @@ export class ReminderScheduler {
             actionUrl: '/(app)/reminders',
           },
           sound: true,
+          color: NOTIFICATION_ACCENT_COLOR,
         },
         trigger: {
           type: dateTriggerType,
@@ -240,6 +243,7 @@ export class ReminderScheduler {
             actionUrl: '/(app)/(tabs)',
           },
           sound: true,
+          color: NOTIFICATION_ACCENT_COLOR,
         },
         trigger: {
           type: dailyTriggerType,
@@ -285,9 +289,10 @@ export class ReminderScheduler {
     // 1. Sync bills through BillAlertEngine (respects bill snoozes & billRemindersEnabled)
     await BillAlertEngine.syncAllNativeBillReminders().catch(() => {});
 
-    // 2. Clear and re-schedule managed rolling items (custom reminders, subs, credit cards, goals)
+    // 2. Clear and re-schedule managed rolling items (custom reminders, recurring, subs, credit cards, goals)
     await this.cancelByPrefixes([
       REMINDER_TRIGGER_PREFIXES.CUSTOM,
+      REMINDER_TRIGGER_PREFIXES.RECURRING,
       REMINDER_TRIGGER_PREFIXES.SUBSCRIPTION,
       REMINDER_TRIGGER_PREFIXES.CREDIT_CARD,
       REMINDER_TRIGGER_PREFIXES.GOAL,
@@ -322,8 +327,44 @@ export class ReminderScheduler {
       // Ignore if reminders table unavailable
     }
 
-    // 2b. Subscriptions
+    // 2b. Recurring transactions & subscriptions
     if (appState.billRemindersEnabled) {
+      try {
+        const recurringDao =
+          require('@/services/database/recurring-dao') as typeof import('@/services/database/recurring-dao');
+        const recurringItems = await recurringDao.getActiveRecurringTransactions();
+        for (const rt of recurringItems) {
+          if (rt.type !== 'expense' && rt.type !== 'transfer') continue;
+          if (!rt.nextProcessDate || rt.nextProcessDate < todayStr || rt.nextProcessDate > maxDateStr) {
+            continue;
+          }
+          const [y, m, d] = rt.nextProcessDate.split('-').map(Number);
+          if (!y || !m || !d) continue;
+          const dayBefore = new Date(y, m - 1, d, hour, minute, 0, 0);
+          dayBefore.setDate(dayBefore.getDate() - 1);
+          const dueDay = new Date(y, m - 1, d, hour, minute, 0, 0);
+          const triggerDate =
+            dayBefore.getTime() > nowMs ? dayBefore : dueDay.getTime() > nowMs ? dueDay : null;
+          if (!triggerDate) continue;
+
+          pendingItems.push({
+            identifier: `${REMINDER_TRIGGER_PREFIXES.RECURRING}${rt.id}`,
+            triggerDate,
+            channelId: NOTIFICATION_CHANNELS.BILLS_ALERTS,
+            categoryIdentifier: NOTIFICATION_CATEGORIES.BILL_REMINDER,
+            title: `Upcoming Bill: ${rt.merchant}`,
+            body: `Scheduled ${formatCurrency(rt.amount)} due on ${rt.nextProcessDate}.`,
+            data: {
+              type: 'recurring_reminder',
+              recurringId: rt.id,
+              actionUrl: '/(app)/(tabs)/transactions',
+            },
+          });
+        }
+      } catch {
+        // Ignore
+      }
+
       try {
         const subs = await BillsRepository.getAllSubscriptions();
         for (const sub of subs) {
@@ -472,6 +513,7 @@ export class ReminderScheduler {
             categoryIdentifier: item.categoryIdentifier,
             data: item.data,
             sound: true,
+            color: NOTIFICATION_ACCENT_COLOR,
           },
           trigger: {
             type: dateTriggerType,

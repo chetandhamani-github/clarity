@@ -1,4 +1,5 @@
 import { LocalCategorizerEngine } from '@/modules/sms/categorizer/localCategorizerEngine';
+import { normalizeCategoryName } from '@/constants/categories';
 import { parseVoiceTransactionWithAi } from '@/services/api/ai.api';
 
 export interface ParsedVoiceTransaction {
@@ -31,7 +32,7 @@ export async function parseVoiceTranscript(
     return {
       merchant: '',
       amount: 0,
-      category: 'General',
+      category: 'Other',
       type: 'expense',
       note: '',
       source: 'local',
@@ -71,12 +72,13 @@ export async function parseVoiceTranscript(
           }
         }
 
+        const resolvedType = (aiResult.type as 'expense' | 'income' | 'transfer') || 'expense';
         return {
           merchant: aiResult.merchant || localResult?.merchant || 'Unknown Merchant',
           amount: aiResult.amount,
-          category: aiResult.category || 'General',
+          category: normalizeCategoryName(aiResult.category, resolvedType),
           accountId: matchedAccountId || localResult?.accountId,
-          type: (aiResult.type as 'expense' | 'income' | 'transfer') || 'expense',
+          type: resolvedType,
           note: aiResult.note || '',
           source: 'ai',
           confidence: aiResult.confidence || 0.95,
@@ -87,12 +89,13 @@ export async function parseVoiceTranscript(
     }
   }
 
+  const fallbackType = localResult?.type || 'expense';
   return {
     merchant: localResult?.merchant || text.substring(0, 30),
     amount: localResult?.amount || 0,
-    category: localResult?.category || 'General',
+    category: normalizeCategoryName(localResult?.category, fallbackType),
     accountId: localResult?.accountId,
-    type: localResult?.type || 'expense',
+    type: fallbackType,
     note: text,
     source: 'local',
     confidence: localResult?.confidence || 0.3,
@@ -289,7 +292,9 @@ function extractTransactionLocally(
         merchant,
         type: type === 'income' ? 'CREDIT' : 'DEBIT',
       })
-    : (type === 'income' ? 'Salary' : 'Other');
+    : type === 'income'
+      ? 'Salary'
+      : 'Other';
 
   const confidence = (amount > 0 && merchant.length > 2) ? (matchedAccountId ? 0.9 : 0.85) : (amount > 0 ? 0.5 : 0.2);
 

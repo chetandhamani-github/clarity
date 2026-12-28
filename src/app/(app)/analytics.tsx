@@ -14,7 +14,7 @@ import {
 } from '@/hooks/use-transactions';
 import { useAppStore } from '@/store/use-app-store';
 import { radius, ThemeColors, typography, useTheme } from '@/theme';
-import { summarizeAccounts } from '@/utils/account-metrics';
+import { computeNetWorth } from '@/utils/account-metrics';
 import { formatCurrency, formatCurrencyPrivacy } from '@/utils/format';
 import { getCategoryIcon } from '@/utils/icons';
 import { getTransactionDisplayName } from '@/utils/transaction-display';
@@ -123,11 +123,11 @@ export default function AnalyticsScreen() {
   const digestHealthScore = healthReport?.overallScore ?? digest?.financialHealthScore ?? 0;
 
   const { summary: portfolioSummary } = usePortfolioSummary();
-  const { totalAssets: accountsAssets, totalLiabilities: liabilities } =
-    summarizeAccounts(accounts);
   const holdingsValue = portfolioSummary?.totalHoldingsValue ?? 0;
-  const assets = accountsAssets + holdingsValue;
-  const netWorth = assets - liabilities;
+  const { totalAssets: assets, totalLiabilities: liabilities, netWorth } = computeNetWorth(
+    accounts,
+    holdingsValue
+  );
 
   // For Net Worth bars
   const totalAssetsLiabilities = assets + liabilities;

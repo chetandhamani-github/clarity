@@ -1,7 +1,14 @@
 import { getAllAccounts } from '../database/account-dao';
 import { getMonthlyReports, getMonthlyTotals } from '../database/transaction-dao';
-import { getBudgetPlanForMonth, getCurrentBudgetPlan } from '../database/budget-dao';
+import {
+  getAllCategories,
+  getBudgetPlanForMonth,
+  getCurrentBudgetPlan,
+  getSpentByCategory,
+} from '../database/budget-dao';
 import { getActiveDebtList } from '../debt/debt-payoff-service';
+import { computeLiquidCash } from '@/utils/account-metrics';
+import { normalizeCategoryName, resolveCategoryKind } from '@/constants/categories';
 
 export interface HealthPillar {
   id: string;
@@ -25,8 +32,11 @@ export interface FinancialHealthReport {
   month: number;
   year: number;
   recordedIncome: number;
+  plannedIncome: number;
   effectiveIncome: number;
   monthlyExpenses: number;
+  operationalExpenses: number;
+  savingsAllocations: number;
   pillars: {
     runway: HealthPillar;
     savingsRate: HealthPillar;
@@ -95,7 +105,15 @@ export async function computeFinancialHealthScore(
   const isCurrentMonth = targetMonth === currentMonth && targetYear === currentYear;
   const targetPrefix = `${targetYear}-${targetMonth.toString().padStart(2, '0')}`;
 
-  const [accounts, monthlyTotals, debts, monthlyReports, budgetPlan] = await Promise.all([
+  const [
+    accounts,
+    monthlyTotals,
+    debts,
+    monthlyReports,
+    budgetPlan,
+    spentByCategory,
+    allCategories,
+  ] = await Promise.all([
     getAllAccounts(),
     getMonthlyTotals(targetMonth, targetYear),
     getActiveDebtList(),
@@ -104,6 +122,8 @@ export async function computeFinancialHealthScore(
       ? getCurrentBudgetPlan()
       : getBudgetPlanForMonth(targetMonth, targetYear)
     ).catch(() => null),
+    Promise.resolve(getSpentByCategory?.(targetMonth, targetYear)).catch(() => ({})),
+    Promise.resolve(getAllCategories?.()).catch(() => []),
   ]);
 
   const recordedIncome = Math.max(0, monthlyTotals.income);
@@ -112,13 +132,28 @@ export async function computeFinancialHealthScore(
   const effectiveIncome = Math.max(recordedIncome, plannedIncome);
   const monthlyExpenses = Math.max(0, monthlyTotals.expenses);
 
-  // 1. Emergency Runway (25 points)
-  const liquidAccounts = accounts.filter((a) =>
-    ['savings', 'checking', 'current', 'wallet'].includes(a.type)
+  // Split Investments & Savings allocations out of operational expenses so investing counts as saved
+  const savingsCategoryNames = new Set(
+    (Array.isArray(allCategories) ? allCategories : [])
+      .filter((c) => c.bucketType === 'savings' && resolveCategoryKind(c.name, c.kind) === 'expense')
+      .map((c) => c.name.toLowerCase())
   );
-  const totalLiquid = liquidAccounts.reduce((sum, a) => sum + Math.max(0, a.balance), 0);
+  let savingsAllocations = 0;
+  if (spentByCategory && typeof spentByCategory === 'object') {
+    for (const [catName, amt] of Object.entries(spentByCategory)) {
+      const normalized = normalizeCategoryName(catName, 'expense').toLowerCase();
+      if (savingsCategoryNames.has(normalized) && Number(amt) > 0) {
+        savingsAllocations += Number(amt);
+      }
+    }
+  }
+  savingsAllocations = Math.min(monthlyExpenses, Math.round(savingsAllocations * 100) / 100);
+  const operationalExpenses = Math.max(0, Math.round((monthlyExpenses - savingsAllocations) * 100) / 100);
+
+  // 1. Emergency Runway (25 points) — nets overdrafts via computeLiquidCash
+  const totalLiquid = computeLiquidCash(accounts);
   const dailyBurn = estimateDailyBurn(
-    monthlyExpenses,
+    operationalExpenses,
     effectiveIncome,
     Array.isArray(monthlyReports) ? monthlyReports : [],
     targetPrefix,
@@ -181,7 +216,7 @@ export async function computeFinancialHealthScore(
     'Try trimming non-essential dining and shopping to push savings toward 20%.';
 
   if (effectiveIncome <= 0) {
-    if (monthlyExpenses > 0) {
+    if (operationalExpenses > 0 || monthlyExpenses > 0) {
       savingsScore = 2;
       savingsStatus = 'poor';
       savingsMetricValue = 'No income';
@@ -195,7 +230,7 @@ export async function computeFinancialHealthScore(
         'Add income and expense transactions or a budget plan to track your savings rate.';
     }
   } else {
-    const netSavings = Math.max(0, effectiveIncome - monthlyExpenses);
+    const netSavings = Math.max(0, effectiveIncome - operationalExpenses);
     savingsRate = Math.round((netSavings / effectiveIncome) * 100);
     savingsMetricValue = `${savingsRate}%`;
 
@@ -355,7 +390,7 @@ export async function computeFinancialHealthScore(
   let budgetAdvice = 'Living below your means allows strong compound wealth growth.';
 
   if (effectiveIncome <= 0) {
-    if (monthlyExpenses > 0) {
+    if (operationalExpenses > 0 || monthlyExpenses > 0) {
       spendVsIncomeRatio = 1.5;
       budgetScore = 3;
       budgetStatus = 'poor';
@@ -370,7 +405,7 @@ export async function computeFinancialHealthScore(
         'Add monthly transactions or configure a budget plan to evaluate spending discipline.';
     }
   } else {
-    spendVsIncomeRatio = monthlyExpenses / effectiveIncome;
+    spendVsIncomeRatio = operationalExpenses / effectiveIncome;
     budgetMetricValue = `${Math.round(spendVsIncomeRatio * 100)}%`;
 
     if (spendVsIncomeRatio <= 0.8) {
@@ -488,8 +523,11 @@ export async function computeFinancialHealthScore(
     month: targetMonth,
     year: targetYear,
     recordedIncome,
+    plannedIncome,
     effectiveIncome,
     monthlyExpenses,
+    operationalExpenses,
+    savingsAllocations,
     pillars: {
       runway: runwayPillar,
       savingsRate: savingsPillar,

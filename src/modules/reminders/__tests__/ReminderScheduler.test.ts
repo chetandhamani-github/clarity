@@ -1,6 +1,7 @@
 import { BillsRepository } from '@/modules/bills/database/bills.repository';
 import { getAllAccounts } from '@/services/database/account-dao';
 import { getGoals } from '@/services/database/goal-dao';
+import { getActiveRecurringTransactions } from '@/services/database/recurring-dao';
 import { BillAlertEngine } from '@/services/notifications/bill-alert-engine';
 import { useAppStore } from '@/store/use-app-store';
 import { RemindersRepository } from '../database/reminders.repository';
@@ -47,6 +48,10 @@ jest.mock('@/services/database/account-dao', () => ({
 
 jest.mock('@/services/database/goal-dao', () => ({
   getGoals: jest.fn().mockResolvedValue([]),
+}));
+
+jest.mock('@/services/database/recurring-dao', () => ({
+  getActiveRecurringTransactions: jest.fn().mockResolvedValue([]),
 }));
 
 jest.mock('@/services/notifications/bill-alert-engine', () => ({
@@ -150,6 +155,17 @@ describe('ReminderScheduler', () => {
       },
     ]);
 
+    (getActiveRecurringTransactions as jest.Mock).mockResolvedValueOnce([
+      {
+        id: 'rec-1',
+        merchant: 'House Rent',
+        amount: 25000,
+        type: 'expense',
+        nextProcessDate: '2026-11-29',
+        isActive: true,
+      },
+    ]);
+
     (getAllAccounts as jest.Mock).mockResolvedValueOnce([
       {
         id: 'acc-1',
@@ -179,8 +195,17 @@ describe('ReminderScheduler', () => {
     expect(mockCancelScheduledNotificationAsync).not.toHaveBeenCalledWith(
       `${REMINDER_TRIGGER_PREFIXES.BILL}keep-bill`
     );
-    // 4 date items + 1 repeating daily pulse
-    expect(mockScheduleNotificationAsync).toHaveBeenCalledTimes(5);
+    // 5 date items (custom, recurring, subscription, credit card, goal) + 1 repeating daily pulse
+    expect(mockScheduleNotificationAsync).toHaveBeenCalledTimes(6);
+    expect(mockScheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identifier: `${REMINDER_TRIGGER_PREFIXES.RECURRING}rec-1`,
+        trigger: expect.objectContaining({
+          type: 'date',
+          date: new Date(2026, 10, 28, 9, 30, 0, 0),
+        }),
+      })
+    );
     expect(mockScheduleNotificationAsync).toHaveBeenCalledWith(
       expect.objectContaining({
         identifier: REMINDER_TRIGGER_PREFIXES.DAILY_PULSE,

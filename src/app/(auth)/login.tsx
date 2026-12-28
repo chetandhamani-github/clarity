@@ -13,6 +13,7 @@ import { router } from 'expo-router';
 import { MaterialIcons } from '@expo/vector-icons';
 import Svg, { Path } from 'react-native-svg';
 import { Text } from '@/components/ui';
+import { ClarityLogo } from '@/components/ui/ClarityLogo';
 import { typography, useTheme } from '@/theme';
 import { useAuthStore } from '@/store/use-auth-store';
 import { useAppStore } from '@/store/use-app-store';
@@ -90,8 +91,8 @@ export default function LoginScreen() {
       >
         {/* Hero Branding */}
         <View style={styles.heroSection}>
-          <View style={[styles.iconContainer, { backgroundColor: colors.primaryContainer }]}>
-            <MaterialIcons name="account-balance-wallet" size={40} color={colors.onPrimaryContainer} />
+          <View style={styles.iconContainer}>
+            <ClarityLogo size={46} variant="gold" />
           </View>
           <Text style={[styles.title, { color: colors.onSurface }]}>Clarity</Text>
           <Text style={[styles.subtitle, { color: colors.onSurfaceVariant }]}>
@@ -245,16 +246,19 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   iconContainer: {
-    width: 72,
-    height: 72,
+    width: 78,
+    height: 78,
     borderRadius: 24,
+    backgroundColor: '#121214',
+    borderWidth: 1,
+    borderColor: 'rgba(247, 189, 72, 0.28)',
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 14,
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.18,
-    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.22,
+    shadowRadius: 14,
     elevation: 6,
   },
   title: {

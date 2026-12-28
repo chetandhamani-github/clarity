@@ -148,6 +148,7 @@ export interface BudgetPlan {
 }
 
 export type BucketType = 'needs' | 'wants' | 'savings';
+export type CategoryKind = 'expense' | 'income' | 'transfer';
 
 export interface BudgetCategory {
   id: string;
@@ -156,6 +157,7 @@ export interface BudgetCategory {
   limit: number;
   bucketType: BucketType;
   sortOrder: number;
+  kind?: CategoryKind;
 }
 
 export interface CategorySpending {
@@ -354,6 +356,8 @@ export interface PortfolioSummary {
   totalPortfolioValue: number;
   totalHoldingsValue: number;
   totalInvestedAmount: number;
+  holdingsInvestedAmount?: number;
+  liquidCash?: number;
   unrealizedGainLoss: number;
   gainLossPercentage: number;
   totalNetWorthWithInvestments: number;
