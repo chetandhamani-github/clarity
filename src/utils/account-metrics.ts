@@ -430,7 +430,7 @@ function toMonthlyEquivalent(amount: number, frequency: string): number {
     case 'daily':
       return safe * 30;
     case 'weekly':
-      return safe * 4.33;
+      return safe * (52 / 12);
     case 'yearly':
       return safe / 12;
     case 'quarterly':

@@ -1027,14 +1027,14 @@ export async function getTopMerchants(
   const datePrefix = `${year}-${monthStr}`;
 
   const rows = await db.getAllAsync<{ merchant: string; total: number }>(
-    `SELECT merchant, SUM(amount) as total
+    `SELECT MIN(TRIM(merchant)) as merchant, SUM(amount) as total
      FROM transactions 
      WHERE type = 'expense'
        AND (${LOCAL_MONTH_EXPR}) = ?
        AND merchant IS NOT NULL
        AND TRIM(merchant) != ''
        AND LOWER(TRIM(merchant)) NOT LIKE '%transaction'
-     GROUP BY merchant
+     GROUP BY LOWER(TRIM(merchant))
      ORDER BY total DESC
      LIMIT ?`,
     [datePrefix, limit]

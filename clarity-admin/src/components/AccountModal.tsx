@@ -113,6 +113,16 @@ export function AccountModal({
     }
   }
 
+  function handleClose() {
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setNewName('');
+    setNewEmail('');
+    setNewUserPassword('');
+    onClose();
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
       <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-border bg-surface p-6 shadow-2xl space-y-6">
@@ -125,7 +135,7 @@ export function AccountModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             className="px-1 text-lg leading-none text-muted hover:text-foreground cursor-pointer"
             aria-label="Close"
           >
@@ -259,7 +269,7 @@ export function AccountModal({
           </button>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             className="px-4 py-2 text-xs font-medium text-muted hover:text-foreground cursor-pointer"
           >
             Close

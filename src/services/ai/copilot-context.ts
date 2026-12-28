@@ -15,6 +15,7 @@ import type { Subscription } from '@/modules/bills/types/bill.types';
 import type { FinancialHealthReport } from '@/services/analytics/financial-health-engine';
 import type { DebtItem } from '@/services/debt/debt-payoff-service';
 import {
+  computeAdditionalHoldingsValue,
   computeMonthlyCommitmentsSummary,
   computeNetWorth,
   isLiabilityAccountType,
@@ -104,11 +105,16 @@ export function buildCopilotContext(snapshot: CopilotContextSnapshot): string {
   savingsAllocations = Math.min(totalExpenses, Math.round(savingsAllocations * 100) / 100);
   const operationalExpenses = Math.max(0, totalExpenses - savingsAllocations);
   const netCashFlow = recordedIncome - totalExpenses;
-  const trueMonthlySavings = Math.max(0, effectiveIncome - operationalExpenses);
+  const rawMonthlyBalance = effectiveIncome - operationalExpenses;
+  const trueMonthlySavings = Math.max(0, rawMonthlyBalance);
   const trueSavingsRate =
     effectiveIncome > 0 ? ((trueMonthlySavings / effectiveIncome) * 100).toFixed(1) : '0.0';
+  const deficitNote =
+    effectiveIncome > 0 && rawMonthlyBalance < 0
+      ? `, Monthly Deficit (effective income - operational expenses): -${fmtAmt(sym, Math.abs(rawMonthlyBalance))}`
+      : '';
 
-  let cashflowLine = `[INCOME & CASHFLOW] Recorded Income: ${fmtAmt(sym, recordedIncome)}, Planned Income: ${fmtAmt(sym, plannedIncome)}, Effective Income: ${fmtAmt(sym, effectiveIncome)}, Operational Expenses (excl. Savings/Investments): ${fmtAmt(sym, operationalExpenses)}, Savings/Investment Allocations: ${fmtAmt(sym, savingsAllocations)}, Total Outflow Expenses: ${fmtAmt(sym, totalExpenses)}, Net Cash Flow (recorded income - total outflow): ${netCashFlow >= 0 ? '+' : '-'}${fmtAmt(sym, Math.abs(netCashFlow))}, True Monthly Savings (effective income - operational expenses): ${fmtAmt(sym, trueMonthlySavings)} (${trueSavingsRate}%)`;
+  let cashflowLine = `[INCOME & CASHFLOW] Recorded Income: ${fmtAmt(sym, recordedIncome)}, Planned Income: ${fmtAmt(sym, plannedIncome)}, Effective Income: ${fmtAmt(sym, effectiveIncome)}, Operational Expenses (excl. Savings/Investments): ${fmtAmt(sym, operationalExpenses)}, Savings/Investment Allocations: ${fmtAmt(sym, savingsAllocations)}, Total Outflow Expenses: ${fmtAmt(sym, totalExpenses)}, Net Cash Flow (recorded income - total outflow): ${netCashFlow >= 0 ? '+' : '-'}${fmtAmt(sym, Math.abs(netCashFlow))}, True Monthly Savings (effective income - operational expenses): ${fmtAmt(sym, trueMonthlySavings)} (${trueSavingsRate}%)${deficitNote}`;
 
   if (snapshot.previousTotals) {
     const prevInc = Math.max(0, snapshot.previousTotals.income || 0);
@@ -159,7 +165,8 @@ export function buildCopilotContext(snapshot: CopilotContextSnapshot): string {
   const holdingsInvested =
     snapshot.portfolioSummary?.holdingsInvestedAmount ??
     safeHoldings.reduce((sum, h) => sum + (h.investedAmount || 0), 0);
-  const netWorthMetrics = computeNetWorth(safeAccounts, holdingsOnlyValue);
+  const additionalHoldingsValue = computeAdditionalHoldingsValue(safeAccounts, safeHoldings);
+  const netWorthMetrics = computeNetWorth(safeAccounts, additionalHoldingsValue);
 
   const overdraftAccounts = safeAccounts.filter(
     (a) => isLiquidAccountType(a.type) && a.balance < 0
@@ -167,9 +174,13 @@ export function buildCopilotContext(snapshot: CopilotContextSnapshot): string {
   const accountBreakdown = safeAccounts
     .map((a) => `${a.name} (${a.type}): ${fmtAmt(sym, a.balance)}`)
     .join(', ');
+  const linkedHoldingsNote =
+    additionalHoldingsValue !== Math.round(holdingsOnlyValue * 100) / 100
+      ? `, Additional Unlinked Holdings Added to Net Worth: ${fmtAmt(sym, additionalHoldingsValue)} (linked investment accounts already counted in account balances)`
+      : '';
 
   parts.push(
-    `[NET WORTH & ACCOUNTS] Total Net Worth: ${fmtAmt(sym, netWorthMetrics.netWorth)}, Total Assets: ${fmtAmt(sym, netWorthMetrics.totalAssets)}, Total Liabilities: ${fmtAmt(sym, netWorthMetrics.totalLiabilities)}, Accounts Net Balance: ${fmtAmt(sym, netWorthMetrics.accountsNetBalance)}, Liquid Cash (nets overdrafts): ${fmtAmt(sym, netWorthMetrics.liquidCash)}${
+    `[NET WORTH & ACCOUNTS] Total Net Worth: ${fmtAmt(sym, netWorthMetrics.netWorth)}, Total Assets: ${fmtAmt(sym, netWorthMetrics.totalAssets)}, Total Liabilities: ${fmtAmt(sym, netWorthMetrics.totalLiabilities)}, Accounts Net Balance: ${fmtAmt(sym, netWorthMetrics.accountsNetBalance)}, Liquid Cash (nets overdrafts): ${fmtAmt(sym, netWorthMetrics.liquidCash)}${linkedHoldingsNote}${
       overdraftAccounts.length > 0
         ? ` [Overdrafts: ${overdraftAccounts.map((a) => `${a.name} ${fmtAmt(sym, a.balance)}`).join(', ')}]`
         : ''
@@ -189,19 +200,24 @@ export function buildCopilotContext(snapshot: CopilotContextSnapshot): string {
         return `${a.label}: ${fmtAmt(sym, a.amount)} (${pct.toFixed(1)}%)`;
       })
       .join(', ');
-    const topHoldings = [...safeHoldings]
+    const topHoldingsList = [...safeHoldings]
       .sort((a, b) => (b.currentValue || 0) - (a.currentValue || 0))
-      .slice(0, 15)
+      .slice(0, 15);
+    const topHoldings = topHoldingsList
       .map(
         (h) =>
           `${h.name} (${h.subType || h.assetClass}): ${fmtAmt(sym, h.currentValue)} [Cost: ${fmtAmt(sym, h.investedAmount)}${h.sipAmount ? `, SIP: ${fmtAmt(sym, h.sipAmount)}/mo` : ''}]`
       )
       .join(', ');
+    const holdingsTruncNote =
+      safeHoldings.length > topHoldingsList.length
+        ? ` (showing top ${topHoldingsList.length} of ${safeHoldings.length})`
+        : '';
 
     parts.push(
       `[INVESTMENTS ONLY] Holdings Value (excl. bank cash): ${fmtAmt(sym, holdingsOnlyValue)}, Invested Capital: ${fmtAmt(sym, holdingsInvested)}, Unrealized Gain/Loss: ${gainSign}${fmtAmt(sym, Math.abs(gainLoss))} (${pctSign}${gainPct.toFixed(1)}%), Holdings Count: ${safeHoldings.length}${
         allocSummary ? `, Allocation: [${allocSummary}]` : ''
-      }${topHoldings ? `, Holdings: [${topHoldings}]` : ''}`
+      }${topHoldings ? `, Holdings${holdingsTruncNote}: [${topHoldings}]` : ''}`
     );
   } else {
     parts.push('[INVESTMENTS ONLY] No investment holdings recorded yet.');
@@ -257,21 +273,31 @@ export function buildCopilotContext(snapshot: CopilotContextSnapshot): string {
     : 'Bills This Month: none';
 
   const accountById = new Map(safeAccounts.map((a) => [a.id, a]));
-  const recurringLabels = safeRecurring.slice(0, 10).map((rt) => {
+  const activeSubs = safeSubs.filter((s) => s.status === 'active');
+  const shownRecurring = safeRecurring.slice(0, 10);
+  const shownSubs = activeSubs.slice(0, 10);
+  const recurringLabels = shownRecurring.map((rt) => {
     const dst = rt.toAccountId ? accountById.get(rt.toAccountId) : undefined;
     const isDebtPay = rt.type === 'transfer' && dst && isLiabilityAccountType(dst.type);
     const kind = isDebtPay ? 'debt-paydown' : rt.type;
     return `${rt.merchant || rt.category} (${kind}): ${fmtAmt(sym, rt.amount)} [${rt.frequency}, next: ${rt.nextProcessDate}]`;
   });
-  const subLabels = safeSubs
-    .filter((s) => s.status === 'active')
-    .slice(0, 10)
-    .map((s) => `${s.name}: ${fmtAmt(sym, s.amount)} [${s.billingCycle}, next: ${s.nextRenewalDate}]`);
+  const subLabels = shownSubs.map(
+    (s) => `${s.name}: ${fmtAmt(sym, s.amount)} [${s.billingCycle}, next: ${s.nextRenewalDate}]`
+  );
+  const recurringCountNote =
+    safeRecurring.length > shownRecurring.length
+      ? ` (showing ${shownRecurring.length} of ${safeRecurring.length})`
+      : '';
+  const subCountNote =
+    activeSubs.length > shownSubs.length
+      ? ` (showing ${shownSubs.length} of ${activeSubs.length})`
+      : '';
 
   parts.push(
-    `[COMMITMENTS & BILLS] ${billPart} | Est. Monthly Recurring Total: ${fmtAmt(sym, commitments.totalEstimatedMonthly)} (Recurring Expenses: ${fmtAmt(sym, commitments.monthlyRecurringExpenses)}, Debt EMIs: ${fmtAmt(sym, commitments.monthlyDebtTransfers)}, Subscriptions: ${fmtAmt(sym, commitments.monthlySubscriptions)}, SIPs: ${fmtAmt(sym, commitments.monthlySipTotal)})${
-      recurringLabels.length > 0 ? ` | Recurring Schedules: ${recurringLabels.join(', ')}` : ''
-    }${subLabels.length > 0 ? ` | Active Subscriptions: ${subLabels.join(', ')}` : ''}`
+    `[COMMITMENTS & BILLS] ${billPart} (Bills This Month may overlap with Active Subscriptions/Recurring — do NOT add them together) | Est. Monthly Recurring Total (canonical sum of all items): ${fmtAmt(sym, commitments.totalEstimatedMonthly)} (Recurring Expenses: ${fmtAmt(sym, commitments.monthlyRecurringExpenses)}, Debt EMIs: ${fmtAmt(sym, commitments.monthlyDebtTransfers)}, Subscriptions: ${fmtAmt(sym, commitments.monthlySubscriptions)}, SIPs: ${fmtAmt(sym, commitments.monthlySipTotal)})${
+      recurringLabels.length > 0 ? ` | Recurring Schedules${recurringCountNote}: ${recurringLabels.join(', ')}` : ''
+    }${subLabels.length > 0 ? ` | Active Subscriptions${subCountNote}: ${subLabels.join(', ')}` : ''}`
   );
 
   // 9. Savings Goals
@@ -313,15 +339,17 @@ export function buildCopilotContext(snapshot: CopilotContextSnapshot): string {
   }
 
   if (snapshot.recentTransactions && snapshot.recentTransactions.length > 0) {
-    const recentList = snapshot.recentTransactions
-      .slice(0, 10)
+    const shownRecent = snapshot.recentTransactions.slice(0, 10);
+    const recentList = shownRecent
       .map((tx) => {
         const day = tx.date.split('T')[0];
         const label = tx.merchant && tx.merchant.trim() ? tx.merchant.trim() : tx.category;
         return `${day} ${label} [${tx.category}, ${tx.type}]: ${fmtAmt(sym, tx.amount)}`;
       })
       .join('; ');
-    parts.push(`[RECENT TRANSACTIONS] ${recentList}`);
+    parts.push(
+      `[RECENT TRANSACTIONS] (sample of latest ${shownRecent.length} for selected month — NOT exhaustive, do not sum as full total) ${recentList}`
+    );
   }
 
   // 12. Financial Health Score

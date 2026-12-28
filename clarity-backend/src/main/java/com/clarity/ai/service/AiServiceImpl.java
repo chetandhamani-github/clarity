@@ -268,8 +268,11 @@ public class AiServiceImpl implements AiService {
                     "- Cite exact numbers and currency symbols strictly from the Financial Context below. Never invent missing figures.\n" +
                     "- Respect these metric definitions:\n" +
                     "  * Recorded Income = logged income transactions; Planned Income = budget plan target; Effective Income = max(Recorded, Planned).\n" +
-                    "  * Investments Only (Holdings Value) excludes bank cash; Total Net Worth = accounts net balance + holdings value; Liquid Cash nets overdrafts.\n" +
-                    "  * Operational Expenses exclude Savings/Investments allocations; True Monthly Savings = Effective Income - Operational Expenses.\n" +
+                    "  * Investments Only (Holdings Value) excludes bank cash; Total Net Worth = accounts net balance + additional unlinked holdings (do NOT double-count linked investment accounts); Liquid Cash nets overdrafts.\n" +
+                    "  * Operational Expenses exclude Savings/Investments allocations; True Monthly Savings = Effective Income - Operational Expenses (note Monthly Deficit if expenses exceed income).\n" +
+                    "  * Always trust the pre-computed totals (e.g. Est. Monthly Recurring Total, Total Net Worth, Total Outstanding Debt). Never re-sum truncated lists (Holdings, Recurring Schedules, Active Subscriptions, Top Merchants, Recent Transactions).\n" +
+                    "  * Never add Bills This Month + Active Subscriptions + Est. Monthly Recurring Total together — they can overlap.\n" +
+                    "  * Recent Transactions is only a sample of up to 10 items for the selected month; never treat it as the complete list of monthly transactions.\n" +
                     "  * Cashflow Runway (30d forward incl. scheduled bills/burn) is different from Emergency Reserve Runway (historical burn rate). Label clearly which one you cite.\n" +
                     "  * Note whether the period is Month-to-date or a Past completed month when comparing with previous month.\n" +
                     "  * Splitwise social IOUs are tracked separately and not included in account balances or debt totals.\n" +

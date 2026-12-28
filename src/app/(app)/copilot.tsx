@@ -21,8 +21,10 @@ import { apiClient } from '@/services/api/client';
 import { fetchRemoteConfig } from '@/services/api/config.api';
 import { isNetworkError } from '@/services/network/network.service';
 import { ChatMessage, useCopilotStore } from '@/store/use-copilot-store';
+import { useAppStore } from '@/store/use-app-store';
 import { useNetworkStore } from '@/store/use-network-store';
 import { ThemeColors, typography, useTheme } from '@/theme';
+import { getMonthDateBounds } from '@/utils/category-analytics';
 import { getCurrencySymbol } from '@/utils/format';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
@@ -162,46 +164,107 @@ export default function CopilotScreen() {
   const { showToast } = useToast();
 
   const now = new Date();
-  const selectedMonth = params.month ? parseInt(params.month, 10) : now.getMonth() + 1;
-  const selectedYear = params.year ? parseInt(params.year, 10) : now.getFullYear();
+  const rawMonth = params.month ? parseInt(params.month, 10) : NaN;
+  const rawYear = params.year ? parseInt(params.year, 10) : NaN;
+  const selectedMonth =
+    Number.isInteger(rawMonth) && rawMonth >= 1 && rawMonth <= 12 ? rawMonth : now.getMonth() + 1;
+  const selectedYear =
+    Number.isInteger(rawYear) && rawYear >= 1970 && rawYear <= 2100 ? rawYear : now.getFullYear();
   const prevMonth = selectedMonth === 1 ? 12 : selectedMonth - 1;
   const prevYear = selectedMonth === 1 ? selectedYear - 1 : selectedYear;
-
-  const { totals, refetch: refetchTotals } = useMonthlyTotals(selectedMonth, selectedYear);
-  const { totals: previousTotals, refetch: refetchPrevTotals } = useMonthlyTotals(
-    prevMonth,
-    prevYear
+  useAppStore((state) => state.currency);
+  const currencySymbol = getCurrencySymbol();
+  const { dateFrom: monthDateFrom, dateTo: monthDateTo } = useMemo(
+    () => getMonthDateBounds(selectedMonth, selectedYear),
+    [selectedMonth, selectedYear]
   );
-  const { plan, refetch: refetchPlan } = useBudgetPlan(selectedMonth, selectedYear);
-  const { spending, refetch: refetchSpending } = useCategorySpending(selectedMonth, selectedYear);
-  const { accounts, refetch: refetchAccounts } = useAccounts();
-  const { summary: portfolioSummary, refetch: refetchPortfolio } = usePortfolioSummary();
-  const { holdings, refetch: refetchHoldings } = useInvestments();
-  const { data: billSummary, refetch: refetchBills } = useMonthlyBillSummary(
+
+  const { totals, isLoading: totalsLoading, refetch: refetchTotals } = useMonthlyTotals(
     selectedMonth,
     selectedYear
   );
-  const { goals, refetch: refetchGoals } = useGoals();
-  const { summary: safeToSpendSummary, refetch: refetchSafeToSpend } = useSafeToSpend();
-  const { debts } = useDebtPayoff();
-  const { transactions: recurringTransactions, refetch: refetchRecurring } =
-    useRecurringTransactions();
-  const { merchants: topMerchants, refetch: refetchMerchants } = useTopMerchants(
+  const {
+    totals: previousTotals,
+    isLoading: prevTotalsLoading,
+    refetch: refetchPrevTotals,
+  } = useMonthlyTotals(prevMonth, prevYear);
+  const { plan, isLoading: planLoading, refetch: refetchPlan } = useBudgetPlan(
     selectedMonth,
-    selectedYear,
-    8
+    selectedYear
   );
-  const recentTxFilter = useMemo(() => ({ limit: 10 }), []);
-  const { transactions: recentTransactions, refetch: refetchRecentTx } =
-    useTransactions(recentTxFilter);
-  const { data: subscriptions = [], refetch: refetchSubscriptions } = useQuery({
+  const { spending, isLoading: spendingLoading, refetch: refetchSpending } = useCategorySpending(
+    selectedMonth,
+    selectedYear
+  );
+  const { accounts, isLoading: accountsLoading, refetch: refetchAccounts } = useAccounts();
+  const {
+    summary: portfolioSummary,
+    isLoading: portfolioLoading,
+    refetch: refetchPortfolio,
+  } = usePortfolioSummary();
+  const { holdings, isLoading: holdingsLoading, refetch: refetchHoldings } = useInvestments();
+  const {
+    data: billSummary,
+    isLoading: billsLoading,
+    refetch: refetchBills,
+  } = useMonthlyBillSummary(selectedMonth, selectedYear);
+  const { goals, isLoading: goalsLoading, refetch: refetchGoals } = useGoals();
+  const {
+    summary: safeToSpendSummary,
+    isLoading: safeToSpendLoading,
+    refetch: refetchSafeToSpend,
+  } = useSafeToSpend();
+  const { debts, isLoading: debtsLoading, refetch: refetchDebts } = useDebtPayoff();
+  const {
+    transactions: recurringTransactions,
+    isLoading: recurringLoading,
+    refetch: refetchRecurring,
+  } = useRecurringTransactions();
+  const {
+    merchants: topMerchants,
+    isLoading: merchantsLoading,
+    refetch: refetchMerchants,
+  } = useTopMerchants(selectedMonth, selectedYear, 8);
+  const recentTxFilter = useMemo(
+    () => ({ dateFrom: monthDateFrom, dateTo: monthDateTo, limit: 10 }),
+    [monthDateFrom, monthDateTo]
+  );
+  const {
+    transactions: recentTransactions,
+    isLoading: recentTxLoading,
+    refetch: refetchRecentTx,
+  } = useTransactions(recentTxFilter);
+  const {
+    data: subscriptions = [],
+    isLoading: subscriptionsLoading,
+    refetch: refetchSubscriptions,
+  } = useQuery({
     queryKey: ['bills', 'subscriptions'],
     queryFn: () => BillsRepository.getAllSubscriptions().catch(() => []),
   });
-  const { report: healthReport, refetch: refetchHealth } = useFinancialHealth(
-    selectedMonth,
-    selectedYear
-  );
+  const {
+    report: healthReport,
+    isLoading: healthLoading,
+    refetch: refetchHealth,
+  } = useFinancialHealth(selectedMonth, selectedYear);
+
+  const isContextLoading =
+    totalsLoading ||
+    prevTotalsLoading ||
+    planLoading ||
+    spendingLoading ||
+    accountsLoading ||
+    portfolioLoading ||
+    holdingsLoading ||
+    billsLoading ||
+    goalsLoading ||
+    safeToSpendLoading ||
+    debtsLoading ||
+    recurringLoading ||
+    merchantsLoading ||
+    recentTxLoading ||
+    subscriptionsLoading ||
+    healthLoading;
 
   useFocusEffect(
     useCallback(() => {
@@ -215,6 +278,7 @@ export default function CopilotScreen() {
       refetchBills();
       refetchGoals();
       refetchSafeToSpend();
+      refetchDebts();
       refetchRecurring();
       refetchMerchants();
       refetchRecentTx();
@@ -231,6 +295,7 @@ export default function CopilotScreen() {
       refetchBills,
       refetchGoals,
       refetchSafeToSpend,
+      refetchDebts,
       refetchRecurring,
       refetchMerchants,
       refetchRecentTx,
@@ -304,7 +369,7 @@ export default function CopilotScreen() {
       buildCopilotContext({
         selectedMonth,
         selectedYear,
-        currencySymbol: getCurrencySymbol(),
+        currencySymbol,
         totals,
         previousTotals,
         plan,
@@ -325,6 +390,7 @@ export default function CopilotScreen() {
     [
       selectedMonth,
       selectedYear,
+      currencySymbol,
       totals,
       previousTotals,
       plan,
@@ -347,6 +413,11 @@ export default function CopilotScreen() {
   const handleSendMessage = useCallback(async (textToSend?: string) => {
     const query = (textToSend ?? inputText).trim();
     if (!query || isSending) return;
+
+    if (isContextLoading) {
+      showToast('Still loading your latest financial data. Please try again in a moment.', 'info');
+      return;
+    }
 
     if (!isConnected) {
       const isOnline = await checkConnection();
@@ -417,7 +488,7 @@ export default function CopilotScreen() {
         textInputRef.current?.focus();
       });
     }
-  }, [inputText, isSending, isConnected, checkConnection, financialContext, messages, scrollToEnd, setMessages, showToast]);
+  }, [inputText, isSending, isContextLoading, isConnected, checkConnection, financialContext, messages, scrollToEnd, setMessages, showToast]);
 
   const handleClearHistory = () => {
     showAlert(

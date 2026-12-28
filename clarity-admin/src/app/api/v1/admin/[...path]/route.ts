@@ -18,8 +18,14 @@ function isLocalHttpRequest(request: NextRequest): boolean {
   if (proto !== 'http') {
     return false;
   }
-  const hostname = (request.headers.get('host') ?? request.nextUrl.host).split(':')[0].toLowerCase();
-  return hostname === 'localhost' || hostname === '127.0.0.1';
+  const host = (request.headers.get('host') ?? request.nextUrl.host).trim();
+  let hostname = '';
+  try {
+    hostname = new URL(`http://${host}`).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname === '::1';
 }
 
 function verifySameOrigin(request: NextRequest): boolean {
@@ -128,7 +134,8 @@ async function proxyRequest(
     responseHeaders.append('set-cookie', rewriteSetCookieForLocalHttp(setCookie, stripSecure));
   }
 
-  const responseBody = method === 'HEAD' ? null : await upstream.arrayBuffer();
+  const isEmptyStatus = upstream.status === 204 || upstream.status === 205 || upstream.status === 304;
+  const responseBody = method === 'HEAD' || isEmptyStatus ? null : await upstream.arrayBuffer();
   return new NextResponse(responseBody, {
     status: upstream.status,
     headers: responseHeaders,

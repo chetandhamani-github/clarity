@@ -134,20 +134,27 @@ public class ApiProtectionInterceptor implements HandlerInterceptor {
                 ? installationId
                 : ("devices".equals(group) ? extractDeviceStatusInstallId(path) : null);
 
-        String clientKey = ("admin".equals(group) || "admin_login".equals(group))
-                ? "ip:" + resolveClientIp(request)
-                : isValidDeviceKey(deviceKey)
-                        ? "dev:" + deviceKey
-                        : (effectiveInstallId != null
-                                ? "inst:" + effectiveInstallId
-                                : (authHeader != null ? "auth:" + sha256Prefix(authHeader) : "ip:" + resolveClientIp(request)));
+        String clientKey;
+        if ("admin".equals(group) || "admin_login".equals(group)) {
+            clientKey = "ip:" + resolveClientIp(request);
+        } else if (("ai".equals(group) || "splitwise".equals(group)) && authHeader != null) {
+            clientKey = "auth:" + sha256Prefix(authHeader);
+        } else if (isValidDeviceKey(deviceKey)) {
+            clientKey = "dev:" + deviceKey;
+        } else if (effectiveInstallId != null) {
+            clientKey = "inst:" + effectiveInstallId;
+        } else if (authHeader != null) {
+            clientKey = "auth:" + sha256Prefix(authHeader);
+        } else {
+            clientKey = "ip:" + resolveClientIp(request);
+        }
 
         if (!allowRequest(group + ":" + clientKey, limit)) {
             response.setHeader("Retry-After", "60");
             throw new ApiException("Too many requests. Please wait a moment and try again.", HttpStatus.TOO_MANY_REQUESTS);
         }
 
-        if ("ai".equals(group) && effectiveInstallId != null) {
+        if ("ai".equals(group) && !clientKey.startsWith("ip:")) {
             String ipKey = "ai:ip:" + resolveClientIp(request);
             if (!allowRequest(ipKey, AI_IP_LIMIT_PER_MIN)) {
                 response.setHeader("Retry-After", "60");

@@ -28,7 +28,7 @@ import { useSafeInsets } from '@/hooks/use-safe-insets';
 import { useAccounts } from '@/hooks/use-accounts';
 import { useGoals } from '@/hooks/use-goals';
 import { useBudgetPlan, useCategorySpending } from '@/hooks/use-budget';
-import { usePortfolioSummary } from '@/hooks/use-investments';
+import { useInvestments, usePortfolioSummary } from '@/hooks/use-investments';
 import { pickDefaultAccountId } from '@/utils/account-metrics';
 import { useInvalidateCashflow, useSafeToSpend } from '@/hooks/use-cashflow';
 import { invalidateAnalyticsAndHealthQueries } from '@/hooks/use-financial-health';
@@ -36,7 +36,7 @@ import { useMonthlyTotals, useNetWorthHistory, useTransactions, useCreateTransac
 import { useDoubleBackToExit } from '@/hooks/use-double-back-to-exit';
 import { useNotifications } from '@/hooks/use-notifications';
 import { formatCurrencyPrivacy, formatDate, formatTransactionTime, getCurrencySymbol, getTransactionSign } from '@/utils/format';
-import { computeNetWorth } from '@/utils/account-metrics';
+import { computeAdditionalHoldingsValue, computeNetWorth } from '@/utils/account-metrics';
 import { getCategoryIcon } from '@/utils/icons';
 import { getTransactionDisplayName, hasMeaningfulMerchant } from '@/utils/transaction-display';
 import { useAppStore } from '@/store/use-app-store';
@@ -63,6 +63,7 @@ export default function DashboardScreen() {
   const { showToast } = useToast();
   const { mutate: createTransaction } = useCreateTransaction();
   const { summary: portfolioSummary, isLoading: portfolioLoading, refetch: refetchPortfolio } = usePortfolioSummary();
+  const { holdings, isLoading: holdingsLoading, refetch: refetchHoldings } = useInvestments();
   const { isLoading: safeToSpendLoading } = useSafeToSpend();
   const { isLoading: billsLoading } = useBills();
 
@@ -121,8 +122,9 @@ export default function DashboardScreen() {
     useCallback(() => {
       refetchAccounts();
       refetchPortfolio();
+      refetchHoldings();
       refetchNw();
-    }, [refetchAccounts, refetchPortfolio, refetchNw])
+    }, [refetchAccounts, refetchPortfolio, refetchHoldings, refetchNw])
   );
 
   const handleDirectSaveVoice = useCallback(
@@ -202,6 +204,7 @@ export default function DashboardScreen() {
         refetchSpending(),
         refetchNw(),
         refetchPortfolio(),
+        refetchHoldings(),
       ]);
     } finally {
       setRefreshing(false);
@@ -216,6 +219,7 @@ export default function DashboardScreen() {
     refetchSpending,
     refetchNw,
     refetchPortfolio,
+    refetchHoldings,
   ]);
 
   const hasLoadedRef = useRef(false);
@@ -227,6 +231,7 @@ export default function DashboardScreen() {
     spendingLoading ||
     nwLoading ||
     portfolioLoading ||
+    holdingsLoading ||
     safeToSpendLoading ||
     billsLoading;
 
@@ -237,14 +242,18 @@ export default function DashboardScreen() {
   // Only show skeleton on initial cold load before cached data exists
   const showSkeleton = !hasLoadedRef.current && isAnyLoading;
 
-  // Calculate Comprehensive Net Worth (Accounts + Investments)
+  // Calculate Comprehensive Net Worth (Accounts + Investments without double-counting linked investment accounts)
   const investmentsValue = useMemo(() => {
     if (!portfolioSummary) return 0;
     return portfolioSummary.totalHoldingsValue ?? 0;
   }, [portfolioSummary]);
+  const additionalHoldingsValue = useMemo(
+    () => computeAdditionalHoldingsValue(accounts, holdings),
+    [accounts, holdings]
+  );
   const { netWorth } = useMemo(
-    () => computeNetWorth(accounts, investmentsValue),
-    [accounts, investmentsValue]
+    () => computeNetWorth(accounts, additionalHoldingsValue),
+    [accounts, additionalHoldingsValue]
   );
 
   // Calculate Budget Progress

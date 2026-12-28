@@ -252,5 +252,54 @@ class ApiProtectionInterceptorTest {
                 .extracting(e -> ((ApiException) e).getStatus())
                 .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
     }
+
+    @Test
+    @DisplayName("AI endpoint rate-limits valid Bearer token even when X-Device-Key rotates without X-Installation-Id")
+    void shouldRateLimitAiByAuthTokenAcrossRotatedDeviceKeys() {
+        com.clarity.auth.entity.User user = new com.clarity.auth.entity.User();
+        when(userRepository.findByAuthToken("valid-user-token")).thenReturn(Optional.of(user));
+        when(deviceRepository.findByDeviceKey(org.mockito.ArgumentMatchers.anyString())).thenReturn(Optional.empty());
+
+        for (int i = 0; i < 30; i++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/v1/ai/chat");
+            req.setRemoteAddr("198.51.100.55");
+            req.addHeader("Authorization", "Bearer valid-user-token");
+            req.addHeader("X-Device-Key", String.format("rotated-device-key-%08d", i));
+            assertThat(interceptor.preHandle(req, new MockHttpServletResponse(), new Object())).isTrue();
+        }
+
+        MockHttpServletRequest overLimitReq = new MockHttpServletRequest("POST", "/api/v1/ai/chat");
+        overLimitReq.setRemoteAddr("198.51.100.55");
+        overLimitReq.addHeader("Authorization", "Bearer valid-user-token");
+        overLimitReq.addHeader("X-Device-Key", "rotated-device-key-99999999");
+
+        assertThatThrownBy(() -> interceptor.preHandle(overLimitReq, new MockHttpServletResponse(), new Object()))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).getStatus())
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+    }
+
+    @Test
+    @DisplayName("AI endpoint enforces per-IP ceiling across distinct Bearer tokens without X-Installation-Id")
+    void shouldEnforceAiIpCeilingForBearerOnlyRequests() {
+        com.clarity.auth.entity.User user = new com.clarity.auth.entity.User();
+        when(userRepository.findByAuthToken(org.mockito.ArgumentMatchers.anyString())).thenReturn(Optional.of(user));
+
+        for (int i = 0; i < 45; i++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/v1/ai/chat");
+            req.setRemoteAddr("198.51.100.66");
+            req.addHeader("Authorization", "Bearer token-" + i);
+            assertThat(interceptor.preHandle(req, new MockHttpServletResponse(), new Object())).isTrue();
+        }
+
+        MockHttpServletRequest blockedReq = new MockHttpServletRequest("POST", "/api/v1/ai/chat");
+        blockedReq.setRemoteAddr("198.51.100.66");
+        blockedReq.addHeader("Authorization", "Bearer token-999");
+
+        assertThatThrownBy(() -> interceptor.preHandle(blockedReq, new MockHttpServletResponse(), new Object()))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).getStatus())
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+    }
 }
 

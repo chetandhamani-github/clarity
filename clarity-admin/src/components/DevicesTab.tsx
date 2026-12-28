@@ -36,6 +36,10 @@ export function DevicesTab({ refreshToken, onUnauthorized, onNotify }: DevicesTa
       try {
         const res = await adminApi.getDevices(page, PAGE_SIZE, searchQuery);
         if (!active) return;
+        if (page > 0 && res.content.length === 0 && res.totalPages > 0 && page >= res.totalPages) {
+          setPage(res.totalPages - 1);
+          return;
+        }
         setDevices(res.content);
         setTotalElements(res.totalElements);
         setTotalPages(res.totalPages);

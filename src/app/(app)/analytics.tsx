@@ -3,7 +3,7 @@ import { useAccounts } from '@/hooks/use-accounts';
 import { useMonthlyAiDigest } from '@/hooks/use-ai-digest';
 import { useBudgetPlan, useCategorySpending } from '@/hooks/use-budget';
 import { useFinancialHealth } from '@/hooks/use-financial-health';
-import { usePortfolioSummary } from '@/hooks/use-investments';
+import { useInvestments } from '@/hooks/use-investments';
 import { useSafeInsets } from '@/hooks/use-safe-insets';
 import {
   useDeleteRecurringTransaction,
@@ -14,7 +14,7 @@ import {
 } from '@/hooks/use-transactions';
 import { useAppStore } from '@/store/use-app-store';
 import { radius, ThemeColors, typography, useTheme } from '@/theme';
-import { computeNetWorth } from '@/utils/account-metrics';
+import { computeAdditionalHoldingsValue, computeNetWorth } from '@/utils/account-metrics';
 import { formatCurrency, formatCurrencyPrivacy } from '@/utils/format';
 import { getCategoryIcon } from '@/utils/icons';
 import { getTransactionDisplayName } from '@/utils/transaction-display';
@@ -122,11 +122,11 @@ export default function AnalyticsScreen() {
   const savingsRate = totals.income > 0 ? (netCashFlow / totals.income) * 100 : 0;
   const digestHealthScore = healthReport?.overallScore ?? digest?.financialHealthScore ?? 0;
 
-  const { summary: portfolioSummary } = usePortfolioSummary();
-  const holdingsValue = portfolioSummary?.totalHoldingsValue ?? 0;
+  const { holdings } = useInvestments();
+  const additionalHoldingsValue = computeAdditionalHoldingsValue(accounts, holdings);
   const { totalAssets: assets, totalLiabilities: liabilities, netWorth } = computeNetWorth(
     accounts,
-    holdingsValue
+    additionalHoldingsValue
   );
 
   // For Net Worth bars

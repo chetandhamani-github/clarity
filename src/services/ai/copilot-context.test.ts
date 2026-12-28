@@ -214,4 +214,67 @@ describe('buildCopilotContext', () => {
       { role: 'assistant', content: 'a2' },
     ]);
   });
+
+  it('does not double-count investment holdings already represented by a linked investment account', () => {
+    const context = buildCopilotContext({
+      selectedMonth: 12,
+      selectedYear: 2026,
+      todayYmd: '2026-12-28',
+      currencySymbol: '₹',
+      totals: { income: 50000, expenses: 65000 },
+      plan: {
+        id: 'bp-1',
+        monthlyIncome: 50000,
+        needsPercent: 50,
+        wantsPercent: 30,
+        savingsPercent: 20,
+        month: 12,
+        year: 2026,
+      },
+      spending: [
+        { category: 'Housing', icon: 'home', limit: 30000, spent: 65000, bucketType: 'needs' },
+      ],
+      accounts: [
+        { id: 'bank-1', name: 'Bank', type: 'savings', balance: 40000, institution: 'HDFC', lastFour: '1111', createdAt: '' },
+        { id: 'inv-1', name: 'Groww', type: 'investment', balance: 100000, institution: 'Groww', lastFour: '2222', createdAt: '' },
+      ],
+      portfolioSummary: null,
+      holdings: [
+        {
+          id: 'h-linked',
+          name: 'Index Fund',
+          assetClass: 'equity',
+          subType: 'mutual_fund',
+          accountId: 'inv-1',
+          investedAmount: 80000,
+          currentValue: 100000,
+          createdAt: '',
+          updatedAt: '',
+        },
+        {
+          id: 'h-unlinked',
+          name: 'Gold ETF',
+          assetClass: 'gold',
+          subType: 'etf',
+          investedAmount: 15000,
+          currentValue: 20000,
+          createdAt: '',
+          updatedAt: '',
+        },
+      ],
+      debts: [],
+      billSummary: null,
+      recurringTransactions: [],
+      subscriptions: [],
+      goals: [],
+      safeToSpendSummary: null,
+      healthReport: null,
+    });
+
+    // 40k bank + 100k Groww account + 20k unlinked Gold ETF = 160k (NOT 260k!)
+    expect(context).toContain('Total Net Worth: ₹160000');
+    expect(context).toContain('Additional Unlinked Holdings Added to Net Worth: ₹20000');
+    expect(context).toContain('Monthly Deficit (effective income - operational expenses): -₹15000');
+    expect(context).toContain('do NOT add them together');
+  });
 });
