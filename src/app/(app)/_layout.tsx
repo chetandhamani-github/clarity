@@ -1,7 +1,6 @@
 import React from 'react';
 import { Stack } from 'expo-router';
 import { useTheme } from '@/theme';
-import { SmartClipboardPrompt } from '@/components/clipboard/SmartClipboardPrompt';
 import { BillDetectedPromptModal } from '@/components/modals/BillDetectedPromptModal';
 import { useNotificationListener } from '@/modules/notifications';
 
@@ -43,7 +42,6 @@ export default function AppLayout() {
         <Stack.Screen name="add-splitwise-debt" options={{ presentation: 'modal' }} />
         <Stack.Screen name="add-splitwise-settlement" options={{ presentation: 'modal' }} />
       </Stack>
-      <SmartClipboardPrompt />
       <BillDetectedPromptModal />
     </>
   );
