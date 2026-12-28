@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   deleteTransaction as deleteTransactionDao,
@@ -15,6 +15,7 @@ import {
   getTransactionById,
   getTransactions,
   getTransactionsCount,
+  type TransactionCursor,
   insertTransaction,
   updateTransaction as updateTransactionDao,
 } from '@/services/database/transaction-dao';
@@ -53,8 +54,6 @@ export function usePaginatedTransactions(
   pageSize = 50,
   enabled = true
 ) {
-  const filtersString = JSON.stringify(filters || {});
-
   const {
     data,
     isLoading,
@@ -63,24 +62,29 @@ export function usePaginatedTransactions(
     fetchNextPage,
     refetch,
   } = useInfiniteQuery({
-    queryKey: ['transactions', 'paginated', filtersString, pageSize],
-    initialPageParam: 0,
+    queryKey: ['transactions', 'paginated', filters ?? {}, pageSize],
+    initialPageParam: null as TransactionCursor | null,
     enabled,
     queryFn: async ({ pageParam }) => {
-      const parsedFilters = filters ? (JSON.parse(filtersString) as TransactionFilters) : {};
       const [items, totalCount] = await Promise.all([
-        getTransactions({ ...parsedFilters, limit: pageSize, offset: pageParam }),
-        pageParam === 0 ? getTransactionsCount(parsedFilters) : Promise.resolve<number | null>(null),
+        getTransactions({ ...filters, limit: pageSize + 1 }, pageParam ?? undefined),
+        pageParam === null ? getTransactionsCount(filters) : null,
       ]);
+      const hasMore = items.length > pageSize;
+      const last = items[pageSize - 1];
       return {
-        items,
+        items: hasMore ? items.slice(0, pageSize) : items,
         totalCount,
-        nextOffset: pageParam + items.length,
+        nextCursor: hasMore ? { date: last.date, id: last.id } : null,
       };
     },
-    getNextPageParam: (lastPage) =>
-      lastPage.items.length < pageSize ? undefined : lastPage.nextOffset,
+    getNextPageParam: (lastPage) => lastPage.nextCursor,
   });
+
+  const loadMore = useCallback(
+    () => fetchNextPage({ cancelRefetch: false }),
+    [fetchNextPage]
+  );
 
   const transactions = useMemo(() => {
     if (!data?.pages) return [];
@@ -105,7 +109,7 @@ export function usePaginatedTransactions(
     isLoading,
     isFetchingNextPage,
     hasNextPage: Boolean(hasNextPage),
-    fetchNextPage,
+    fetchNextPage: loadMore,
     refetch,
   };
 }

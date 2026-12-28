@@ -10,6 +10,7 @@ import type {
 interface ParsedTransactionRow {
   id: string;
   sms_id: string | null;
+  source_app?: string;
   amount: number;
   type: 'DEBIT' | 'CREDIT';
   merchant: string;
@@ -43,6 +44,7 @@ function mapParsedRow(row: ParsedTransactionRow): ParsedTransaction {
   return {
     id: row.id,
     smsId: row.sms_id ?? '',
+    sourceApp: row.source_app,
     amount: row.amount,
     type: row.type,
     merchant: row.merchant,
@@ -84,7 +86,79 @@ function mapReviewRow(row: ReviewQueueRow): ReviewQueueItem {
   };
 }
 
+async function insertMessage(db: ReturnType<typeof getDatabase>, msg: RawSmsMessage) {
+  return db.runAsync(
+    `INSERT OR IGNORE INTO sms_messages (id, address, body, date, date_sent, status)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [msg.id, msg.address, msg.body, msg.date, msg.dateSent ?? null, 'read']
+  );
+}
+
+async function insertParsedTransaction(db: ReturnType<typeof getDatabase>, tx: ParsedTransaction) {
+  const txDate = new Date(tx.timestamp).toISOString();
+  return db.runAsync(
+    `INSERT OR REPLACE INTO parsed_transactions
+     (id, sms_id, amount, type, merchant, category, bank, account_mask, reference_number, available_balance, transaction_date, confidence, is_duplicate, duplicate_of, transaction_id, raw_body, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      tx.id,
+      tx.smsId,
+      tx.amount,
+      tx.type,
+      tx.merchant,
+      tx.category,
+      tx.bank,
+      tx.accountMask,
+      tx.referenceNumber ?? null,
+      tx.availableBalance ?? null,
+      txDate,
+      tx.confidence,
+      tx.isDuplicate ? 1 : 0,
+      tx.duplicateOf ?? null,
+      tx.transactionId ?? null,
+      tx.rawBody ?? null,
+      tx.createdAt || new Date().toISOString(),
+    ]
+  );
+}
+
+async function insertReview(db: ReturnType<typeof getDatabase>, item: ReviewQueueItem) {
+  return db.runAsync(
+    `INSERT OR REPLACE INTO sms_review_queue
+     (id, sms_id, sender, body, reason, confidence, extracted_data, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      item.id,
+      item.smsId,
+      item.sender,
+      item.body,
+      item.reason,
+      item.confidence,
+      item.extractedData ? JSON.stringify(item.extractedData) : null,
+      item.status,
+      item.createdAt,
+    ]
+  );
+}
+
+const WITH_SOURCE = `SELECT p.*, m.address AS source_app FROM parsed_transactions p
+  LEFT JOIN sms_messages m ON m.id = p.sms_id`;
+
 export class SmsDao {
+  public static async saveNotification(
+    message: RawSmsMessage, result: ParsedTransaction | ReviewQueueItem
+  ): Promise<boolean> {
+    let inserted = false;
+    await getDatabase().withExclusiveTransactionAsync(async (db) => {
+      const receipt = await insertMessage(db, message);
+      if (!receipt.changes) return;
+      if ('isDuplicate' in result) await insertParsedTransaction(db, result);
+      else await insertReview(db, result);
+      inserted = true;
+    });
+    return inserted;
+  }
+
   /**
    * Save a chunk of raw SMS messages in a single SQLite transaction.
    */
@@ -94,11 +168,7 @@ export class SmsDao {
 
     const execute = async () => {
       for (const msg of messages) {
-        await db.runAsync(
-          `INSERT OR IGNORE INTO sms_messages (id, address, body, date, date_sent, status)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-          [msg.id, msg.address, msg.body, msg.date, msg.dateSent ?? null, 'read']
-        );
+        await insertMessage(db, msg);
       }
     };
 
@@ -163,31 +233,7 @@ export class SmsDao {
 
     const execute = async () => {
       for (const tx of transactions) {
-        const txDate = new Date(tx.timestamp).toISOString();
-        await db.runAsync(
-          `INSERT OR REPLACE INTO parsed_transactions 
-           (id, sms_id, amount, type, merchant, category, bank, account_mask, reference_number, available_balance, transaction_date, confidence, is_duplicate, duplicate_of, transaction_id, raw_body, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            tx.id,
-            tx.smsId,
-            tx.amount,
-            tx.type,
-            tx.merchant,
-            tx.category,
-            tx.bank,
-            tx.accountMask,
-            tx.referenceNumber ?? null,
-            tx.availableBalance ?? null,
-            txDate,
-            tx.confidence,
-            tx.isDuplicate ? 1 : 0,
-            tx.duplicateOf ?? null,
-            tx.transactionId ?? null,
-            tx.rawBody ?? null,
-            tx.createdAt || new Date().toISOString(),
-          ]
-        );
+        await insertParsedTransaction(db, tx);
       }
     };
 
@@ -210,74 +256,19 @@ export class SmsDao {
    */
   public static async findPotentialDuplicates(
     amount: number,
-    accountMask: string,
     type: 'DEBIT' | 'CREDIT',
-    merchant: string,
     windowStart: string,
     windowEnd: string,
-    refNumber?: string
-  ): Promise<ParsedTransaction[]> {
-    const db = getDatabase();
-
-    if (refNumber && refNumber.trim().length > 3) {
-      // Check exact reference number (case-insensitive) first across primary records
-      const refMatches = await db.getAllAsync<ParsedTransactionRow>(
-        `SELECT * FROM parsed_transactions
-         WHERE UPPER(TRIM(reference_number)) = ?
-           AND is_duplicate = 0
-         ORDER BY created_at ASC
-         LIMIT 5`,
-        [refNumber.trim().toUpperCase()]
-      );
-      if (refMatches.length > 0) {
-        return refMatches.map(mapParsedRow);
-      }
-    }
-
-    const normalizedMerchant = merchant.trim().toLowerCase();
-    if (
-      !normalizedMerchant ||
-      /^(?:.+\s+)?(?:bank\s+)?transaction$/.test(normalizedMerchant)
-    ) {
-      return [];
-    }
-
-    // A matching amount alone is common, so use direction and merchant too.
-    const rows = await db.getAllAsync<ParsedTransactionRow>(
-      `SELECT * FROM parsed_transactions
-       WHERE amount = ?
-         AND account_mask = ?
-         AND type = ?
-         AND is_duplicate = 0
-         AND LOWER(TRIM(merchant)) = ?
-         AND transaction_date BETWEEN ? AND ?
-       ORDER BY created_at ASC
-       LIMIT 10`,
-      [amount, accountMask, type, normalizedMerchant, windowStart, windowEnd]
-    );
-
-    return rows.map(mapParsedRow);
-  }
-
-  /**
-   * Find cross-app duplicate candidates within a tight time window regardless of mask or bank string.
-   */
-  public static async findCrossAppDuplicates(
-    amount: number,
-    type: 'DEBIT' | 'CREDIT',
-    windowStart: string,
-    windowEnd: string
+    referenceNumber?: string
   ): Promise<ParsedTransaction[]> {
     const db = getDatabase();
     const rows = await db.getAllAsync<ParsedTransactionRow>(
-      `SELECT * FROM parsed_transactions
-       WHERE ABS(amount - ?) <= 0.01
-         AND type = ?
-         AND is_duplicate = 0
-         AND transaction_date BETWEEN ? AND ?
-       ORDER BY transaction_date DESC
-       LIMIT 20`,
-      [amount, type, windowStart, windowEnd]
+      `${WITH_SOURCE}
+       WHERE p.is_duplicate = 0 AND p.amount = ? AND p.type = ?
+         AND (p.transaction_date BETWEEN ? AND ?
+              OR p.reference_number = ? COLLATE NOCASE)
+       ORDER BY p.transaction_date DESC`,
+      [amount, type, windowStart, windowEnd, referenceNumber ?? null]
     );
     return rows.map(mapParsedRow);
   }
@@ -364,22 +355,7 @@ export class SmsDao {
 
     const execute = async () => {
       for (const item of items) {
-        await db.runAsync(
-          `INSERT OR REPLACE INTO sms_review_queue 
-           (id, sms_id, sender, body, reason, confidence, extracted_data, status, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            item.id,
-            item.smsId,
-            item.sender,
-            item.body,
-            item.reason,
-            item.confidence,
-            item.extractedData ? JSON.stringify(item.extractedData) : null,
-            item.status,
-            item.createdAt,
-          ]
-        );
+        await insertReview(db, item);
       }
     };
 
@@ -452,9 +428,9 @@ export class SmsDao {
   ): Promise<ParsedTransaction[]> {
     const db = getDatabase();
     const rows = await db.getAllAsync<ParsedTransactionRow>(
-      `SELECT * FROM parsed_transactions
-       WHERE is_duplicate = 0
-         AND transaction_id IS NULL
+      `${WITH_SOURCE}
+       WHERE p.is_duplicate = 0
+         AND p.transaction_id IS NULL
        ORDER BY transaction_date ASC
        LIMIT ?`,
       [limit]
@@ -473,6 +449,14 @@ export class SmsDao {
        ORDER BY transaction_date ASC`
     );
     return rows.map(mapParsedRow);
+  }
+
+  public static async getPendingReviewCount(): Promise<number> {
+    const db = getDatabase();
+    const reviewCountRow = await db.getFirstAsync<{ count: number }>(
+      `SELECT COUNT(*) as count FROM sms_review_queue WHERE status = 'pending'`
+    );
+    return reviewCountRow?.count ?? 0;
   }
 
   /**
@@ -511,14 +495,10 @@ export class SmsDao {
        FROM parsed_transactions`
     );
 
-    const reviewCountRow = await db.getFirstAsync<{ count: number }>(
-      `SELECT COUNT(*) as count FROM sms_review_queue WHERE status = 'pending'`
-    );
-
     return {
       totalSms: smsCountRow?.count ?? 0,
       totalParsed: parsedStatsRow?.total ?? 0,
-      totalReview: reviewCountRow?.count ?? 0,
+      totalReview: await SmsDao.getPendingReviewCount(),
       totalDuplicates: parsedStatsRow?.duplicates ?? 0,
       totalDebits: parsedStatsRow?.debits ?? 0,
       totalCredits: parsedStatsRow?.credits ?? 0,
@@ -535,10 +515,12 @@ export class SmsDao {
     clarityTxId: string
   ): Promise<void> {
     const db = getDatabase();
-    await db.runAsync('UPDATE parsed_transactions SET transaction_id = ? WHERE id = ?', [
-      clarityTxId,
-      parsedTxId,
-    ]);
+    const result = await db.runAsync(
+      `UPDATE parsed_transactions SET transaction_id = ?
+       WHERE id = ? AND transaction_id IS NULL AND is_duplicate = 0`,
+      [clarityTxId, parsedTxId]
+    );
+    if (result.changes !== 1) throw new Error('Notification is no longer pending');
   }
 
   /**

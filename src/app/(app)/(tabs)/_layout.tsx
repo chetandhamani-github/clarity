@@ -1,3 +1,5 @@
+import { useContext, useRef } from 'react';
+import { ActivityAddContext } from '@/components/transactions/ActivityAddContext';
 import { Text } from '@/components/ui';
 import { useSafeInsets } from '@/hooks/use-safe-insets';
 import { ThemeColors, typography, useTheme } from '@/theme';
@@ -16,6 +18,7 @@ const TAB_ICONS: Record<string, keyof typeof MaterialIcons.glyphMap> = {
 
 function CustomTabBar({ state, descriptors, navigation }: any) {
   const router = useRouter();
+  const activityAdd = useContext(ActivityAddContext);
   const insets = useSafeInsets();
   const { colors } = useTheme();
   const styles = getStyles(colors);
@@ -28,8 +31,13 @@ function CustomTabBar({ state, descriptors, navigation }: any) {
         {state.routes[state.index]?.name !== 'splitwise' && (
           <TouchableOpacity
             style={[styles.fab, { bottom: safeBottomPadding + 64 }]} // Float above the tab bar on the right
+            accessibilityLabel="Add transaction"
             onPress={() => {
-              router.navigate('/add-transaction');
+              if (state.routes[state.index]?.name === 'transactions' && activityAdd?.current) {
+                activityAdd.current();
+              } else {
+                router.navigate('/add-transaction');
+              }
             }}
             activeOpacity={0.8}
           >
@@ -97,23 +105,26 @@ const renderTabBar: React.ComponentProps<typeof Tabs>['tabBar'] = (props) => (
 );
 
 export default function TabsLayout() {
+  const activityAdd = useRef<(() => void) | null>(null);
   const { colors } = useTheme();
 
   return (
-    <Tabs
-      tabBar={renderTabBar}
-      screenOptions={{
-        headerShown: false,
-        sceneStyle: { backgroundColor: colors.background },
-      }}
-    >
-      <Tabs.Screen name="index" options={{ title: 'Home' }} />
-      <Tabs.Screen name="transactions" options={{ title: 'Activity' }} />
-      <Tabs.Screen name="plan" options={{ title: 'Plan' }} />
-      <Tabs.Screen name="goals" options={{ title: 'Goals' }} />
-      <Tabs.Screen name="splitwise" options={{ title: 'Splitwise' }} />
-      <Tabs.Screen name="accounts" options={{ title: 'Accounts' }} />
-    </Tabs>
+    <ActivityAddContext.Provider value={activityAdd}>
+      <Tabs
+        tabBar={renderTabBar}
+        screenOptions={{
+          headerShown: false,
+          sceneStyle: { backgroundColor: colors.background },
+        }}
+      >
+        <Tabs.Screen name="index" options={{ title: 'Home' }} />
+        <Tabs.Screen name="transactions" options={{ title: 'Activity' }} />
+        <Tabs.Screen name="plan" options={{ title: 'Plan' }} />
+        <Tabs.Screen name="goals" options={{ title: 'Goals' }} />
+        <Tabs.Screen name="splitwise" options={{ title: 'Splitwise' }} />
+        <Tabs.Screen name="accounts" options={{ title: 'Accounts' }} />
+      </Tabs>
+    </ActivityAddContext.Provider>
   );
 }
 

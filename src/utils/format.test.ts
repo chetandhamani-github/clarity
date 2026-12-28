@@ -1,4 +1,11 @@
-import { formatPercentage, formatTransactionTime, getTransactionSign, groupTransactionsByDate } from './format';
+import {
+  formatPercentage,
+  formatTransactionTime,
+  getTransactionDay,
+  getTransactionSign,
+  groupTransactionsByDate,
+  resolveTransactionDate,
+} from './format';
 
 describe('format utilities', () => {
   it('formats percentages correctly', () => {
@@ -10,6 +17,43 @@ describe('format utilities', () => {
     expect(getTransactionSign('expense')).toBe('-');
     expect(getTransactionSign('income')).toBe('+');
     expect(getTransactionSign('transfer')).toBe('');
+  });
+
+  it('keeps a backdated entry on the selected local day just after midnight', () => {
+    const now = new Date(2026, 11, 27, 0, 3, 17, 123);
+    const saved = resolveTransactionDate('2026-12-26', undefined, now);
+    expect(saved).toBe(new Date(2026, 11, 26, 0, 3, 17, 123).toISOString());
+    expect(getTransactionDay(saved!)).toBe('2026-12-26');
+    expect(resolveTransactionDate('2026-12-26', saved!, new Date(2026, 11, 28, 14))).toBe(saved);
+  });
+
+  it('applies an edited day even when the original UTC prefix matches the selection', () => {
+    const original = new Date(2026, 11, 27, 0, 1).toISOString();
+    const updated = resolveTransactionDate('2026-12-26', original, new Date(2026, 11, 27, 12));
+    expect(getTransactionDay(updated!)).toBe('2026-12-26');
+    expect(resolveTransactionDate('2026-12-26', '2026-12-26', new Date())).toBe('2026-12-26');
+  });
+
+  it.each(['', '2026-02-29', '2026-13-01', '2026-12-00', '2026-1-1'])(
+    'rejects invalid calendar input %s instead of saving a different day',
+    (input) => {
+      expect(resolveTransactionDate(input, undefined, new Date())).toBeNull();
+    }
+  );
+
+  it('groups ISO, SQLite and plain dates by local day across the year boundary', () => {
+    const start = new Date(2027, 0, 1, 0, 0);
+    const end = new Date(start.getTime() - 1);
+    const groups = groupTransactionsByDate([
+      { date: end.toISOString() },
+      { date: '2027-01-01' },
+      { date: start.toISOString().replace('T', ' ').slice(0, -1) },
+      { date: start.toISOString() },
+    ]);
+    expect(groups.map((group) => [group.date, group.items.length])).toEqual([
+      ['2027-01-01', 3],
+      ['2026-12-31', 1],
+    ]);
   });
 
   it('groups transactions by date properly and ensures latest entry on same day is first', () => {

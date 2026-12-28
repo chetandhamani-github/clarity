@@ -43,8 +43,7 @@ export const useSmsStore = create<SmsStoreState>((set, get) => ({
 
   refreshReviewQueueCount: async () => {
     try {
-      const stats = await SmsDao.getSmsStats();
-      set({ reviewQueueCount: stats.totalReview });
+      set({ reviewQueueCount: await SmsDao.getPendingReviewCount() });
     } catch {
       // Failed to refresh review queue count
     }

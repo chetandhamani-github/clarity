@@ -8,7 +8,8 @@ import {
 import { Text } from './Text';
 import { MaterialIcons } from '@expo/vector-icons';
 import { typography, radius, useTheme } from '@/theme';
-import { getLocalTodayYmd } from '@/utils/date';
+import { getLocalTodayYmd, shiftYmdDays } from '@/utils/date';
+import { useLocalToday } from '@/hooks/use-local-today';
 
 interface DatePickerModalProps {
   visible: boolean;
@@ -63,31 +64,9 @@ export function DatePickerModal({
     month: 'long',
   });
 
-  const todayStr = useMemo(() => {
-    const today = new Date();
-    const y = today.getFullYear();
-    const m = String(today.getMonth() + 1).padStart(2, '0');
-    const d = String(today.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  }, []);
-
-  const yesterdayStr = useMemo(() => {
-    const yday = new Date();
-    yday.setDate(yday.getDate() - 1);
-    const y = yday.getFullYear();
-    const m = String(yday.getMonth() + 1).padStart(2, '0');
-    const d = String(yday.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  }, []);
-
-  const twoDaysAgoStr = useMemo(() => {
-    const d2 = new Date();
-    d2.setDate(d2.getDate() - 2);
-    const y = d2.getFullYear();
-    const m = String(d2.getMonth() + 1).padStart(2, '0');
-    const d = String(d2.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  }, []);
+  const todayStr = useLocalToday(visible);
+  const yesterdayStr = shiftYmdDays(todayStr, -1);
+  const twoDaysAgoStr = shiftYmdDays(todayStr, -2);
 
   const calendarDays = useMemo(() => {
     const days: { day: number; dateStr: string; isCurrentMonth: boolean; isDisabled: boolean }[] = [];

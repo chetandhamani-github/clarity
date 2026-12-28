@@ -8,6 +8,7 @@ import { useSmsStore } from '@/store/useSmsStore';
 import { radius } from '@/theme/radius';
 import { spacing } from '@/theme/spacing';
 import { ThemeColors, useTheme } from '@/theme/useTheme';
+import type { Account } from '@/types';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { invalidateAnalyticsAndHealthQueries } from '@/hooks/use-financial-health';
@@ -29,6 +30,14 @@ import {
 interface ReviewQueueModalProps {
   visible: boolean;
   onClose: () => void;
+}
+
+function reviewAccount(item: ReviewQueueItem, accounts: Account[]) {
+  return resolveTargetAccountPreview({
+    bank: item.extractedData?.bank || 'Bank / UPI',
+    accountMask: item.extractedData?.accountMask || 'XXXX',
+    rawBody: item.body,
+  }, accounts);
 }
 
 export function ReviewQueueModal({ visible, onClose }: ReviewQueueModalProps) {
@@ -57,15 +66,8 @@ export function ReviewQueueModal({ visible, onClose }: ReviewQueueModalProps) {
     setAmountStr(item.extractedData?.amount ? item.extractedData.amount.toString() : '');
     setMerchant(item.extractedData?.merchant || '');
     setDirection(item.extractedData?.type || 'DEBIT');
-    const resolution = resolveTargetAccountPreview(
-      {
-        bank: item.extractedData?.bank || 'Bank / UPI',
-        accountMask: item.extractedData?.accountMask || 'XXXX',
-        rawBody: item.body,
-      },
-      accountsRef.current
-    );
-    setSelectedAccountId(resolution.account?.id);
+    const resolution = reviewAccount(item, accountsRef.current);
+    setSelectedAccountId(resolution.requiresSelection ? undefined : resolution.account?.id);
   }, []);
 
   const loadItems = useCallback(async () => {
@@ -94,15 +96,8 @@ export function ReviewQueueModal({ visible, onClose }: ReviewQueueModalProps) {
 
   useEffect(() => {
     if (!selectedAccountId && currentItem && accounts.length > 0) {
-      const resolution = resolveTargetAccountPreview(
-        {
-          bank: currentItem.extractedData?.bank || 'Bank / UPI',
-          accountMask: currentItem.extractedData?.accountMask || 'XXXX',
-          rawBody: currentItem.body,
-        },
-        accounts
-      );
-      if (resolution.account?.id) {
+      const resolution = reviewAccount(currentItem, accounts);
+      if (resolution.account?.id && !resolution.requiresSelection) {
         setSelectedAccountId(resolution.account.id);
       }
     }
@@ -110,9 +105,15 @@ export function ReviewQueueModal({ visible, onClose }: ReviewQueueModalProps) {
 
   const handleApprove = async () => {
     if (!currentItem) return;
-    const parsedAmount = parseFloat(amountStr);
-    if (isNaN(parsedAmount) || parsedAmount <= 0) {
+    const parsedAmount = Number(amountStr);
+    if (!/^\d+(?:\.\d{1,2})?$/.test(amountStr.trim()) ||
+        !Number.isSafeInteger(Math.round(parsedAmount * 100)) || parsedAmount <= 0) {
       showToast('Please enter a valid transaction amount', 'error');
+      return;
+    }
+
+    if (!selectedAccountId && reviewAccount(currentItem, accounts).requiresSelection) {
+      showToast('Choose the account for this transaction.', 'info');
       return;
     }
 
@@ -184,6 +185,12 @@ export function ReviewQueueModal({ visible, onClose }: ReviewQueueModalProps) {
     switch (reason) {
       case 'MISSING_AMOUNT':
         return 'Could not detect amount';
+      case 'POSSIBLE_DUPLICATE':
+        return 'Possible duplicate. Check before adding.';
+      case 'AMBIGUOUS_TYPE':
+        return 'Confirm whether money came in or went out';
+      case 'LOW_CONFIDENCE':
+        return 'Confirm the payment amount';
       case 'SUSPICIOUS_AMOUNT':
         return 'Unusual amount detected';
       case 'UNRECOGNIZED_FORMAT':
@@ -401,7 +408,9 @@ export function ReviewQueueModal({ visible, onClose }: ReviewQueueModalProps) {
                   disabled={isSubmitting}
                   activeOpacity={0.7}
                 >
-                  <Text style={styles.dismissBtnText}>Not a Transaction</Text>
+                  <Text style={styles.dismissBtnText}>
+                    {currentItem.reason === 'POSSIBLE_DUPLICATE' ? 'Dismiss duplicate' : 'Not a Transaction'}
+                  </Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity

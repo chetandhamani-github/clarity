@@ -3,6 +3,7 @@ import { decryptBackupPayload } from '@/services/cloud/backup-crypto';
 import { useAppStore } from '@/store/use-app-store';
 import { getLocalTodayYmd } from '@/utils/date';
 import { getAnonymousUserId, setAnonymousUserId } from '@/utils/installationId';
+import { DeviceEventEmitter } from 'react-native';
 import { getDatabase } from './index';
 
 export interface ClarityBackupPayload {
@@ -1126,7 +1127,6 @@ export async function restoreDatabaseFromSnapshot(payload: ClarityBackupPayload)
       const { ReminderScheduler } = await import('@/modules/reminders/services/ReminderScheduler');
       await ReminderScheduler.syncAll();
 
-      const { DeviceEventEmitter } = await import('react-native');
       DeviceEventEmitter.emit('billsUpdated');
       DeviceEventEmitter.emit('remindersUpdated');
       DeviceEventEmitter.emit('notificationsUpdated');

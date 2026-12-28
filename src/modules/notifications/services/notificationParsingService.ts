@@ -2,16 +2,10 @@ import { queryClient } from '@/lib/query-client';
 import { BillService } from '@/modules/bills/services/BillService';
 import { mapExternalBillerCategory } from '@/modules/bills/utils/bill-helpers';
 import { LocalCategorizerEngine } from '@/modules/sms/categorizer/localCategorizerEngine';
-import { SmsClassificationEngine } from '@/modules/sms/classifier/smsClassificationEngine';
 import { DuplicateDetectionEngine } from '@/modules/sms/duplicate/duplicateDetectionEngine';
 import { createReviewItem } from '@/modules/sms/reviewQueue/reviewItemFactory';
 import { SmsDao } from '@/modules/sms/storage/smsDao';
-import type {
-  ClassificationResult,
-  ParsedTransaction,
-  RawSmsMessage,
-  ReviewQueueItem,
-} from '@/modules/sms/types';
+import type { ParsedTransaction, RawSmsMessage, ReviewQueueItem } from '@/modules/sms/types';
 import { BillAlertEngine } from '@/services/notifications/bill-alert-engine';
 import { useSmsStore } from '@/store/useSmsStore';
 import { DeviceEventEmitter } from 'react-native';
@@ -56,7 +50,7 @@ function invalidateLedgerQueries(): void {
 export type NotificationCandidateResult =
   | { type: 'PARSED'; transaction: ParsedTransaction }
   | { type: 'REVIEW'; reviewItem: ReviewQueueItem }
-  | { type: 'IGNORED'; reason: string; classification?: ClassificationResult };
+  | { type: 'IGNORED'; reason: string };
 
 export class NotificationParsingService {
   private static processingQueue: Promise<void> = Promise.resolve();
@@ -89,80 +83,35 @@ export class NotificationParsingService {
     notification: RawNotificationPayload,
     options: { checkDatabaseDuplicates?: boolean } = {}
   ): Promise<NotificationCandidateResult> {
+    const decision = NotificationExtractor.analyze(notification);
+    if (decision.status === 'ignore') return { type: 'IGNORED', reason: decision.reason };
+
     const body = buildNotificationBody(notification);
-    if (!body) {
-      return { type: 'IGNORED', reason: 'EMPTY_NOTIFICATION_BODY' };
-    }
-
-    if (NotificationExtractor.isPushNoise(body)) {
-      return { type: 'IGNORED', reason: 'PROMOTIONAL' };
-    }
-
     const rawRecord: RawSmsMessage = {
       id: notification.id,
       address: notification.appName || notification.packageName,
       body,
       date: notification.postTime || Date.now(),
     };
-
-    let classification = SmsClassificationEngine.classify(rawRecord);
-    if (
-      !classification.isFinancial &&
-      classification.classification === 'UNKNOWN' &&
-      NotificationExtractor.isExecutedPaymentAlert(body)
-    ) {
-      classification = {
-        classification: /\bupi\b/i.test(body) || /\b(?:google pay|phonepe|paytm|bhim|cred)\b/i.test(rawRecord.address)
-          ? 'UPI_PAYMENT'
-          : 'TRANSACTION_DEBIT',
-        confidence: 0.88,
-        isFinancial: true,
-        reasons: ['Executed payment confirmation notification'],
-      };
-    }
-
-    if (!classification.isFinancial) {
-      return {
-        type: 'IGNORED',
-        reason: classification.classification,
-        classification,
-      };
-    }
-
-    const extracted = NotificationExtractor.extract(notification, body, classification);
-    if (!extracted) {
-      if (classification.reasons.includes('Account balance snapshot or statement alert')) {
-        return {
-          type: 'IGNORED',
-          reason: 'BALANCE_SNAPSHOT_ONLY',
-          classification,
-        };
-      }
+    if (decision.status === 'review') {
       return {
         type: 'REVIEW',
-        reviewItem: createReviewItem(rawRecord, 'UNRECOGNIZED_FORMAT', classification.confidence),
+        reviewItem: createReviewItem(rawRecord, decision.reason, 0.4, decision.data),
       };
     }
 
-    if (extracted.amount <= 0) {
+    const extracted = decision.transaction;
+    const dupCheck = await DuplicateDetectionEngine.isDuplicate(extracted, {
+      checkDatabase: options.checkDatabaseDuplicates !== false,
+    });
+    if (dupCheck.needsReview) {
       return {
         type: 'REVIEW',
-        reviewItem: createReviewItem(rawRecord, 'MISSING_AMOUNT', 0.4, extracted),
+        reviewItem: createReviewItem(rawRecord, 'POSSIBLE_DUPLICATE', 0.5, extracted),
       };
     }
 
-    if (!extracted.bank || extracted.bank === 'Other Bank') {
-      extracted.bank = 'Bank / UPI';
-    }
-    const accountSuffix = (extracted.accountMask || '').replace(/[^0-9]/g, '');
-    if (!extracted.accountMask || accountSuffix.length < 3) {
-      extracted.accountMask =
-        extracted.accountMask && extracted.accountMask !== 'XXXX'
-          ? extracted.accountMask
-          : 'XXXX';
-    }
-
-    let category = LocalCategorizerEngine.categorize(extracted, classification.classification);
+    let category = LocalCategorizerEngine.categorize(extracted, decision.classification);
     if (extracted.merchant) {
       try {
         const { findCategoryForMerchant } = await import('@/services/database/merchant-rule-dao');
@@ -175,30 +124,19 @@ export class NotificationParsingService {
       }
     }
 
-    const dupCheck = await DuplicateDetectionEngine.isDuplicate(extracted, {
-      checkDatabase: options.checkDatabaseDuplicates !== false,
-    });
-
     const parsedTx: ParsedTransaction = {
+      ...extracted,
       id: generateId(),
       smsId: notification.id,
-      amount: extracted.amount,
-      type: extracted.type,
-      merchant: extracted.merchant,
       category,
-      bank: extracted.bank,
-      accountMask: extracted.accountMask,
-      referenceNumber: extracted.referenceNumber,
-      availableBalance: extracted.availableBalance,
-      timestamp: extracted.timestamp,
-      confidence: classification.confidence,
+      confidence: extracted.referenceNumber ? 0.95 : 0.85,
       isDuplicate: dupCheck.isDuplicate,
       duplicateOf: dupCheck.duplicateOfId,
       rawBody: body,
       createdAt: new Date().toISOString(),
     };
 
-    DuplicateDetectionEngine.addToCache(parsedTx);
+    if (options.checkDatabaseDuplicates === false) DuplicateDetectionEngine.addToCache(parsedTx);
 
     return {
       type: 'PARSED',
@@ -278,16 +216,9 @@ export class NotificationParsingService {
       return { type: 'IGNORED', reason: 'EMPTY_NOTIFICATION_BODY' };
     }
 
-    // Idempotency guard: avoid re-processing notifications already saved in SQLite
-    try {
-      if (typeof SmsDao.getExistingSmsIds === 'function') {
-        const existing = await SmsDao.getExistingSmsIds([notification.id]);
-        if (existing.has(notification.id)) {
-          return { type: 'IGNORED', reason: 'ALREADY_PROCESSED' };
-        }
-      }
-    } catch {
-      // Ignore when SQLite is unavailable in isolated tests
+    const existing = await SmsDao.getExistingSmsIds([notification.id]);
+    if (existing.has(notification.id)) {
+      return { type: 'IGNORED', reason: 'ALREADY_PROCESSED' };
     }
 
     const messageRecord: RawSmsMessage = {
@@ -360,63 +291,46 @@ export class NotificationParsingService {
       }
     }
 
-    // 2. Check for Financial Debit / Credit Transaction
-    if (parseTransactions) {
-      try {
-        const pipelineResult = await this.parseTransactionCandidate(notification, {
-          checkDatabaseDuplicates: true,
-        });
+    if (!parseTransactions) return { type: 'IGNORED', reason: 'PARSING_DISABLED' };
 
-        if (pipelineResult.type === 'PARSED') {
-          const tx = pipelineResult.transaction;
+    // Let storage failures reject. Both listeners keep failed deliveries buffered for retry.
+    const result = await this.parseTransactionCandidate(notification);
+    if (result.type === 'IGNORED') return result;
+    const inserted = await SmsDao.saveNotification(
+      messageRecord,
+      result.type === 'REVIEW' ? result.reviewItem : result.transaction
+    );
+    if (!inserted) return { type: 'IGNORED', reason: 'ALREADY_PROCESSED' };
+    if (result.type === 'REVIEW') {
+      useSmsStore
+        .getState()
+        .refreshReviewQueueCount()
+        .catch(() => {});
+      DeviceEventEmitter.emit('notificationsUpdated');
+      return { type: 'IGNORED', reason: `SENT_TO_REVIEW_QUEUE: ${result.reviewItem.reason}` };
+    }
 
-          await SmsDao.saveSmsBatch([messageRecord]);
-          await SmsDao.saveParsedTransactionsBatch([tx]);
-
-          if (!tx.isDuplicate) {
-            if (!deferPromptSync) {
-              await this.syncPromptQueue(tx, true);
-            }
-            DeviceEventEmitter.emit('transactionParsed', tx);
-            DeviceEventEmitter.emit('notificationsUpdated');
-          } else if (typeof NotificationLedgerService.enrichDuplicateTransaction === 'function') {
-            const enriched = await NotificationLedgerService.enrichDuplicateTransaction(tx);
-            if (enriched) {
-              invalidateLedgerQueries();
-              if (!deferPromptSync) {
-                await this.syncPromptQueue(undefined, false);
-              }
-            }
-          }
-
-          return {
-            type: 'TRANSACTION',
-            transaction: tx,
-            isDuplicate: tx.isDuplicate,
-          };
-        } else if (pipelineResult.type === 'REVIEW') {
-          await SmsDao.saveSmsBatch([messageRecord]);
-          await SmsDao.saveReviewQueueBatch([pipelineResult.reviewItem]);
-          useSmsStore.getState().refreshReviewQueueCount().catch(() => {});
-          DeviceEventEmitter.emit('notificationsUpdated');
-          return {
-            type: 'IGNORED',
-            reason: `SENT_TO_REVIEW_QUEUE: ${pipelineResult.reviewItem.reason}`,
-          };
-        } else {
-          return {
-            type: 'IGNORED',
-            reason: pipelineResult.reason,
-          };
+    const tx = result.transaction;
+    if (!tx.isDuplicate) {
+      if (!deferPromptSync) {
+        await this.syncPromptQueue(tx, true);
+      }
+      DeviceEventEmitter.emit('transactionParsed', tx);
+      DeviceEventEmitter.emit('notificationsUpdated');
+    } else if (typeof NotificationLedgerService.enrichDuplicateTransaction === 'function') {
+      const enriched = await NotificationLedgerService.enrichDuplicateTransaction(tx);
+      if (enriched) {
+        invalidateLedgerQueries();
+        if (!deferPromptSync) {
+          await this.syncPromptQueue(undefined, false);
         }
-      } catch (err) {
-        return {
-          type: 'IGNORED',
-          reason: err instanceof Error ? err.message : 'EXTRACTION_FAILED',
-        };
       }
     }
 
-    return { type: 'IGNORED', reason: 'PARSING_DISABLED' };
+    return {
+      type: 'TRANSACTION',
+      transaction: tx,
+      isDuplicate: tx.isDuplicate,
+    };
   }
 }

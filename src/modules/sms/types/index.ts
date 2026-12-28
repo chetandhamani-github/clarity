@@ -33,6 +33,7 @@ export interface RawSmsMessage {
 export type TransactionDirection = 'DEBIT' | 'CREDIT';
 
 export interface ExtractedTransaction {
+  sourceApp?: string;
   amount: number;
   type: TransactionDirection;
   merchant: string;
@@ -63,6 +64,7 @@ export interface ClassificationResult {
 }
 
 export type ReviewReason =
+  | 'POSSIBLE_DUPLICATE'
   | 'LOW_CONFIDENCE'
   | 'MISSING_AMOUNT'
   | 'MISSING_ACCOUNT'

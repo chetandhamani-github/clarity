@@ -4,6 +4,10 @@ import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { SmsTransactionPromptModal } from './SmsTransactionPromptModal';
 
 const mockShowToast = jest.fn();
+const mockAccounts = [
+  { id: 'a1', name: 'Main', type: 'savings', balance: 1250 },
+  { id: 'a2', name: 'Business', type: 'current', balance: 7550 },
+];
 const mockInvalidateQueries = jest.fn().mockResolvedValue(undefined);
 const mockImportPending = jest.fn<Promise<number>, [string[]?, Record<string, string>?]>();
 const mockDismissPending = jest.fn<Promise<void>, [string[]?]>();
@@ -33,7 +37,7 @@ jest.mock('@/theme', () => {
 });
 
 jest.mock('@/hooks/use-accounts', () => ({
-  useAccounts: () => ({ accounts: [] }),
+  useAccounts: () => ({ accounts: mockAccounts }),
 }));
 
 jest.mock('@tanstack/react-query', () => ({
@@ -48,8 +52,9 @@ jest.mock('@/hooks/use-financial-health', () => ({
 
 jest.mock('@/modules/notifications/services/notificationLedgerService', () => ({
   normalizeNotificationMask: (mask?: string) => (mask ? mask.replace(/\D/g, '').slice(-4) : ''),
-  resolveTargetAccountPreview: (tx: ParsedTransaction) => ({
-    account: null,
+  resolveTargetAccountPreview: (tx: ParsedTransaction, _accounts: unknown, override?: string) => ({
+    account: mockAccounts.find((account) => account.id === override),
+    requiresSelection: tx.bank === 'Bank / UPI' && !override,
     reason: 'will_create',
     willCreateAccountName: tx.bank || 'Primary Bank Account',
   }),
@@ -161,5 +166,18 @@ describe('SmsTransactionPromptModal', () => {
 
     expect(mockImportPending).toHaveBeenCalledTimes(1);
     expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for the account on an ambiguous alert and hides Check as a merchant', async () => {
+    const tx = makeParsedTx({ merchant: 'Check', bank: 'Bank / UPI', accountMask: 'XXXX' });
+    useSmsStore.setState({ pendingTransactions: [tx] });
+    await render(<SmsTransactionPromptModal visible={true} onDismiss={jest.fn()} />);
+    expect(screen.queryByText('Check')).toBeNull();
+    expect(screen.getByText('Food & Dining')).toBeTruthy();
+    await fireEvent.press(screen.getByText('Fetch All (1)'));
+    expect(mockImportPending).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByText('Business'));
+    await fireEvent.press(screen.getByText('Fetch All (1)'));
+    expect(mockImportPending).toHaveBeenCalledWith(['tx-1'], { 'tx-1': 'a2' });
   });
 });

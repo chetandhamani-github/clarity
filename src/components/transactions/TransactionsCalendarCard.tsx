@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   PanResponder,
@@ -21,7 +21,6 @@ import {
   summarizeCalendarRange,
   summarizeMonthDailyTotals,
 } from '@/utils/calendar-utils';
-import { getLocalTodayYmd } from '@/utils/date';
 import { formatCurrencyPrivacy, formatDate, getCurrencySymbol } from '@/utils/format';
 import { haptics } from '@/utils/haptics';
 
@@ -29,6 +28,7 @@ const WEEKDAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'] as const;
 const INCOME_COLOR = '#10B981';
 
 interface TransactionsCalendarCardProps {
+  todayYmd: string;
   year: number;
   month: number; // 1-12
   selectedRange: CalendarDateRange | null;
@@ -51,7 +51,8 @@ interface TransactionsCalendarCardProps {
   onGlideStateChange?: (gliding: boolean) => void;
 }
 
-export function TransactionsCalendarCard({
+export const TransactionsCalendarCard = React.memo(function CalendarCard({
+  todayYmd,
   year,
   month,
   selectedRange,
@@ -73,7 +74,6 @@ export function TransactionsCalendarCard({
   const [glidePreviewRange, setGlidePreviewRange] = useState<CalendarDateRange | null>(null);
   const activeRange = glidePreviewRange ?? selectedRange;
 
-  const todayYmd = getLocalTodayYmd();
   const [todayYear, todayMonth] = todayYmd.split('-').map(Number);
   const isCurrentMonth = year === todayYear && month === todayMonth;
   const isOnlyTodaySelected =
@@ -88,6 +88,12 @@ export function TransactionsCalendarCard({
   }, [year, month]);
 
   const monthSummary = useMemo(() => summarizeMonthDailyTotals(dailyTotals), [dailyTotals]);
+  // Swipe hit-testing divides the grid into equal rows, including weeks with mixed cash flow.
+  const amountLines = hideBalances ? 0 : dailyTotals.reduce(
+    (max, day) => Math.max(max, Number(day.expense > 0) + Number(day.income > 0) + Number(day.transfer > 0)),
+    0
+  );
+  const weekHeight = 39 + 13 * Math.max(1, amountLines);
 
   const { cells, weeks } = useMemo(() => {
     const flatCells = buildMonthCalendarGrid(year, month, todayYmd);
@@ -138,7 +144,14 @@ export function TransactionsCalendarCard({
     return cellsRef.current[idx]?.dateStr ?? null;
   };
 
-  const panResponder = useRef(
+  useEffect(() => () => {
+    if (isGlideActiveRef.current) {
+      isGlideActiveRef.current = false;
+      onGlideStateChangeRef.current?.(false);
+    }
+  }, []);
+
+  const [panResponder] = useState(() =>
     PanResponder.create({
       // Only engage glide on deliberate horizontal swipes across day cells so taps and vertical FlatList scroll stay effortless
       onMoveShouldSetPanResponder: (_, gs) =>
@@ -201,19 +214,25 @@ export function TransactionsCalendarCard({
         setGlidePreviewRange(null);
       },
     })
-  ).current;
+  );
 
   const isSingleDay = Boolean(activeRange && activeRange.start === activeRange.end);
   const selectedRangeSummary = useMemo(() => {
     if (!activeRange) return null;
-    if (rangeSummaryOverride) {
+    if (!glidePreviewRange && rangeSummaryOverride) {
       return rangeSummaryOverride;
     }
     if (activeRange.start === activeRange.end) {
       return dailyMap[activeRange.start] ?? null;
     }
     return summarizeCalendarRange(dailyMap, activeRange);
-  }, [activeRange, dailyMap, rangeSummaryOverride]);
+  }, [activeRange, dailyMap, rangeSummaryOverride, glidePreviewRange]);
+
+  const breakdown = selectedRangeSummary && [
+    selectedRangeSummary.income > 0 && `+${formatCurrencyPrivacy(selectedRangeSummary.income, false, hideBalances)}`,
+    selectedRangeSummary.expense > 0 && `-${formatCurrencyPrivacy(selectedRangeSummary.expense, false, hideBalances)}`,
+    selectedRangeSummary.transfer > 0 && `↔${formatCurrencyPrivacy(selectedRangeSummary.transfer, false, hideBalances)}`,
+  ].filter(Boolean).join('  |  ');
 
   return (
     <View style={styles.card}>
@@ -318,7 +337,7 @@ export function TransactionsCalendarCard({
         {...panResponder.panHandlers}
       >
         {weeks.map((week, weekIdx) => (
-          <View key={`week-${weekIdx}`} style={styles.weekRow}>
+          <View key={`week-${weekIdx}`} style={[styles.weekRow, { minHeight: weekHeight }]}>
             {week.map((cell) => {
               const summary = cell.isCurrentMonth ? dailyMap[cell.dateStr] : undefined;
               const isRangeStart = Boolean(activeRange && cell.dateStr === activeRange.start);
@@ -334,32 +353,14 @@ export function TransactionsCalendarCard({
               const hasExpense = (summary?.expense ?? 0) > 0;
               const hasTransfer = (summary?.transfer ?? 0) > 0;
 
-              let compactAmtLabel = '';
-              let compactAmtColor: string = colors.onSurfaceVariant;
-              if (summary && !hideBalances) {
-                if (hasExpense) {
-                  compactAmtLabel = `-${formatCompactCalendarAmount(summary.expense, currencySymbol, currencyCode)}`;
-                  compactAmtColor = isRangeEndpoint
-                    ? colors.onPrimary
-                    : isInRange
-                      ? colors.onPrimaryContainer
-                      : colors.error;
-                } else if (hasIncome) {
-                  compactAmtLabel = `+${formatCompactCalendarAmount(summary.income, currencySymbol, currencyCode)}`;
-                  compactAmtColor = isRangeEndpoint
-                    ? colors.onPrimary
-                    : isInRange
-                      ? colors.onPrimaryContainer
-                      : INCOME_COLOR;
-                } else if (hasTransfer) {
-                  compactAmtLabel = formatCompactCalendarAmount(summary.transfer, currencySymbol, currencyCode);
-                  compactAmtColor = isRangeEndpoint
-                    ? colors.onPrimary
-                    : isInRange
-                      ? colors.onPrimaryContainer
-                      : colors.primary;
-                }
-              }
+              const selectedColor = isRangeEndpoint
+                ? colors.onPrimary
+                : isInRange ? colors.onPrimaryContainer : undefined;
+              const amounts = summary && !hideBalances ? [
+                { amount: summary.expense, sign: '-', color: colors.error },
+                { amount: summary.income, sign: '+', color: INCOME_COLOR },
+                { amount: summary.transfer, sign: '↔', color: colors.primary },
+              ].filter(({ amount }) => amount > 0) : [];
 
               return (
                 <TouchableOpacity
@@ -422,14 +423,16 @@ export function TransactionsCalendarCard({
                     </View>
                   )}
 
-                  {compactAmtLabel ? (
+                  {amounts.map(({ amount, sign, color }) => (
                     <Text
-                      style={[styles.dayAmountText, { color: compactAmtColor }]}
+                      key={sign}
+                      style={[styles.dayAmountText, { color: selectedColor ?? color }]}
                       numberOfLines={1}
+                      adjustsFontSizeToFit
                     >
-                      {compactAmtLabel}
+                      {sign}{formatCompactCalendarAmount(amount, currencySymbol, currencyCode)}
                     </Text>
-                  ) : null}
+                  ))}
                 </TouchableOpacity>
               );
             })}
@@ -445,21 +448,12 @@ export function TransactionsCalendarCard({
               {isSingleDay
                 ? formatDate(activeRange.start, 'short')
                 : `${formatDate(activeRange.start, 'short')} – ${formatDate(activeRange.end, 'short')}`}
-              {selectedRangeSummary && selectedRangeSummary.count > 0
+              {isLoading ? ' • Loading…' : selectedRangeSummary && selectedRangeSummary.count > 0
                 ? ` • ${selectedRangeSummary.count} ${selectedRangeSummary.count === 1 ? 'txn' : 'txns'}`
                 : ' • No activity'}
             </Text>
-            {selectedRangeSummary &&
-            (selectedRangeSummary.income > 0 || selectedRangeSummary.expense > 0) ? (
-              <Text style={styles.selectedBreakdown} numberOfLines={1}>
-                {selectedRangeSummary.income > 0
-                  ? `+${formatCurrencyPrivacy(selectedRangeSummary.income, false, hideBalances)}`
-                  : ''}
-                {selectedRangeSummary.income > 0 && selectedRangeSummary.expense > 0 ? '  |  ' : ''}
-                {selectedRangeSummary.expense > 0
-                  ? `-${formatCurrencyPrivacy(selectedRangeSummary.expense, false, hideBalances)}`
-                  : ''}
-              </Text>
+            {!isLoading && breakdown ? (
+              <Text style={styles.selectedBreakdown}>{breakdown}</Text>
             ) : isSingleDay ? (
               <Text style={styles.selectedBreakdown} numberOfLines={1}>
                 Tap another date to select a range · Tap again to clear
@@ -487,7 +481,7 @@ export function TransactionsCalendarCard({
       )}
     </View>
   );
-}
+});
 
 const getStyles = (colors: ThemeColors) => {
   const styles = StyleSheet.create({

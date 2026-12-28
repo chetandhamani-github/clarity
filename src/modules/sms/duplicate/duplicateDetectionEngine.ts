@@ -1,14 +1,18 @@
+import { isNotificationAction } from '@/utils/transaction-display';
 import type { ExtractedTransaction, ParsedTransaction } from '@/modules/sms/types';
 import { SmsDao } from '@/modules/sms/storage/smsDao';
 
 export interface DuplicateCheckResult {
   isDuplicate: boolean;
+  needsReview?: boolean;
   duplicateOfId?: string;
   reason?: string;
 }
 
 export interface DuplicateCandidateLike {
   id: string;
+  sourceApp?: string;
+  isDuplicate?: boolean;
   amount: number;
   accountMask?: string;
   timestamp: number;
@@ -123,7 +127,7 @@ const NOISE_TOKENS = new Set([
 
 function normalizeRef(ref?: string): string {
   const cleaned = (ref || '').trim().toUpperCase();
-  return cleaned.length >= 6 ? cleaned : '';
+  return /^[A-Z0-9]{6,35}$/.test(cleaned) && /\d/.test(cleaned) ? cleaned : '';
 }
 
 function normalizeBankIdentity(bank?: string): string {
@@ -174,16 +178,13 @@ export function extractReferenceToken(text?: string): string | null {
 export function normalizeMerchantTokens(merchant?: string): string[] {
   if (!merchant) return [];
   const trimmed = merchant.trim().toLowerCase();
-  if (!trimmed || GENERIC_MERCHANT_REGEX.test(trimmed)) return [];
+  if (!trimmed || GENERIC_MERCHANT_REGEX.test(trimmed) || isNotificationAction(trimmed)) return [];
 
   const withoutVpaDomain = trimmed.split('@')[0];
   const tokens = withoutVpaDomain
     .split(/[^a-z0-9]+/)
     .filter(
-      (token) =>
-        token.length >= 2 &&
-        !NOISE_TOKENS.has(token) &&
-        !/^(?:\d+|q\d{4,})$/i.test(token)
+      (token) => token.length >= 2 && !NOISE_TOKENS.has(token) && !/^(?:\d+|q\d{4,})$/i.test(token)
     );
 
   return Array.from(new Set(tokens));
@@ -197,7 +198,12 @@ export function areMerchantsCompatible(a?: string, b?: string): boolean {
   const normA = (a || '').trim().toLowerCase();
   const normB = (b || '').trim().toLowerCase();
 
-  if (!normA || !normB || GENERIC_MERCHANT_REGEX.test(normA) || GENERIC_MERCHANT_REGEX.test(normB)) {
+  if (
+    !normA ||
+    !normB ||
+    GENERIC_MERCHANT_REGEX.test(normA) ||
+    GENERIC_MERCHANT_REGEX.test(normB)
+  ) {
     return true;
   }
 
@@ -223,157 +229,110 @@ export function areMerchantsCompatible(a?: string, b?: string): boolean {
   return tokensA.some((token) => tokenSetB.has(token));
 }
 
-function hasCrossAppSignal(
-  candidate: { bank?: string; accountMask?: string; referenceNumber?: string },
-  existing: { bank?: string; accountMask?: string; referenceNumber?: string }
-): boolean {
-  const candMask = normalizeAccountMask(candidate.accountMask);
-  const existMask = normalizeAccountMask(existing.accountMask);
-  if (!candMask || !existMask) return true;
+type MatchWindow = { windowMinutes: number; crossAppWindowMinutes: number };
 
-  const candBank = normalizeBankIdentity(candidate.bank);
-  const existBank = normalizeBankIdentity(existing.bank);
-  if (!candBank || !existBank || candBank !== existBank) return true;
+function findMatch(
+  candidate: ExtractedTransaction,
+  entries: readonly DuplicateCandidateLike[],
+  options: MatchWindow
+): DuplicateCheckResult {
+  const ref = normalizeRef(candidate.referenceNumber);
+  const mask = normalizeAccountMask(candidate.accountMask);
+  const merchant = normalizeMerchantTokens(candidate.merchant).join('');
+  const possible: DuplicateCandidateLike[] = [];
+  let uncertain = false;
 
-  return Boolean(normalizeRef(candidate.referenceNumber)) !== Boolean(normalizeRef(existing.referenceNumber));
-}
-
-function evaluateCandidateMatch(
-  candidate: Pick<
-    DuplicateCandidateLike,
-    'amount' | 'accountMask' | 'timestamp' | 'type' | 'merchant' | 'bank' | 'referenceNumber'
-  >,
-  existing: DuplicateCandidateLike,
-  options: { windowMinutes: number; crossAppWindowMinutes: number }
-): DuplicateCheckResult | null {
-  if (
-    existing.type !== candidate.type ||
-    Math.abs(existing.amount - candidate.amount) > 0.01
-  ) {
-    return null;
-  }
-
-  const diffMs = Math.abs(candidate.timestamp - existing.timestamp);
-  const candRef = normalizeRef(candidate.referenceNumber);
-  const existRef = normalizeRef(existing.referenceNumber);
-
-  if (candRef && existRef) {
-    if (candRef !== existRef) {
-      return null;
+  for (const entry of entries) {
+    if (
+      entry.isDuplicate ||
+      entry.type !== candidate.type ||
+      entry.amount !== candidate.amount ||
+      !areBanksCompatible(candidate.bank, entry.bank) ||
+      !areAccountMasksCompatible(mask, entry.accountMask)
+    )
+      continue;
+    const age = Math.abs(entry.timestamp - candidate.timestamp);
+    const otherRef = normalizeRef(entry.referenceNumber);
+    if (ref && ref === otherRef) {
+      if (age <= 72 * 60 * 60 * 1000) {
+        return { isDuplicate: true, duplicateOfId: entry.id, reason: 'Duplicate reference number' };
+      }
+      continue;
     }
-    if (diffMs <= 72 * 60 * 60 * 1000) {
-      return {
-        isDuplicate: true,
-        duplicateOfId: existing.id,
-        reason: 'Duplicate reference number: ' + candidate.referenceNumber,
-      };
+
+    const knownSources = Boolean(candidate.sourceApp && entry.sourceApp);
+    const crossApp = knownSources
+      ? candidate.sourceApp !== entry.sourceApp
+      : !mask || !normalizeAccountMask(entry.accountMask) || !candidate.bank || !entry.bank;
+    if (age > (crossApp ? options.crossAppWindowMinutes : options.windowMinutes) * 60_000) continue;
+
+    const otherMerchant = normalizeMerchantTokens(entry.merchant).join('');
+    const sameMerchant = Boolean(merchant && merchant === otherMerchant);
+    const sameAccount = Boolean(mask && normalizeAccountMask(entry.accountMask));
+    if (ref && otherRef) {
+      // A gateway ID and a bank UTR can describe the same payment. Never collapse
+      // distinct references purely because a payee and price are common.
+      if (
+        knownSources &&
+        crossApp &&
+        sameMerchant &&
+        age <= 60_000 &&
+        /^\d{12}$/.test(ref) !== /^\d{12}$/.test(otherRef)
+      )
+        uncertain = true;
+      continue;
     }
-    return null;
+
+    if (merchant && otherMerchant && !sameMerchant) {
+      if (knownSources && crossApp && age <= 60_000 && (ref || otherRef)) uncertain = true;
+      continue;
+    }
+    if (knownSources && crossApp && !sameAccount && !ref && !otherRef && age > 120_000) {
+      if (sameMerchant) uncertain = true;
+      continue;
+    }
+    if (!crossApp && knownSources) {
+      // Separate purchases often look identical. Only accept prompt updates
+      // that add a field to an otherwise identifiable alert from the same app.
+      const richer =
+        Boolean(ref) !== Boolean(otherRef) || Boolean(merchant) !== Boolean(otherMerchant);
+      if (age > 30_000 || !richer || (!sameAccount && !sameMerchant)) continue;
+    } else if (!sameMerchant) {
+      const opaquePayee = Boolean(
+        candidate.merchant && entry.merchant && (merchant || otherMerchant)
+      );
+      const complementary =
+        crossApp &&
+        opaquePayee &&
+        (ref || otherRef || age <= 60_000) &&
+        (mask || normalizeAccountMask(entry.accountMask));
+      if (!complementary && !(sameAccount && age <= 60_000)) {
+        if (crossApp && age <= 60_000) uncertain = true;
+        continue;
+      }
+    }
+    possible.push(entry);
   }
 
-  if (
-    !areAccountMasksCompatible(candidate.accountMask, existing.accountMask) ||
-    !areBanksCompatible(candidate.bank, existing.bank)
-  ) {
-    return null;
+  if (possible.length === 1 && !uncertain) {
+    return { isDuplicate: true, duplicateOfId: possible[0].id, reason: 'Matching payment details' };
   }
-
-  const isCrossApp = hasCrossAppSignal(candidate, existing);
-  const applicableWindowMinutes = isCrossApp
-    ? options.crossAppWindowMinutes
-    : options.windowMinutes;
-  const bothLackConcreteMerchant =
-    !hasConcreteMerchant(candidate.merchant) && !hasConcreteMerchant(existing.merchant);
-  const effectiveWindowMs =
-    bothLackConcreteMerchant && !isCrossApp
-      ? Math.min(applicableWindowMinutes, 5) * 60 * 1000
-      : applicableWindowMinutes * 60 * 1000;
-
-  if (diffMs > effectiveWindowMs) {
-    return null;
-  }
-
-  if (!areMerchantsCompatible(candidate.merchant, existing.merchant)) {
-    return null;
-  }
-
-  return {
-    isDuplicate: true,
-    duplicateOfId: existing.id,
-    reason: isCrossApp
-      ? 'Matched cross-app alert for same amount and transaction within window'
-      : 'Matched transaction within duplicate detection window',
-  };
+  return possible.length > 1 || uncertain
+    ? { isDuplicate: false, needsReview: true }
+    : { isDuplicate: false };
 }
 
 export class DuplicateDetectionEngine {
-  private static refNumberMap = new Map<string, { id: string; timestamp: number }>();
-  private static fingerprintMap = new Map<
-    string,
-    { id: string; timestamp: number; referenceNumber?: string }
-  >();
   private static recentEntries: DuplicateCandidateLike[] = [];
-  private static readonly MAX_RECENT_ENTRIES = 150;
 
   public static clearCache(): void {
-    this.refNumberMap.clear();
-    this.fingerprintMap.clear();
     this.recentEntries = [];
   }
 
   public static addToCache(tx: DuplicateCandidateLike): void {
-    const normalizedRef = normalizeRef(tx.referenceNumber);
-    if (normalizedRef) {
-      this.refNumberMap.set(normalizedRef, {
-        id: tx.id,
-        timestamp: tx.timestamp,
-      });
-    }
-
-    const fingerprint = this.generateFingerprint(
-      tx.amount,
-      tx.accountMask || 'XXXX',
-      tx.type,
-      tx.merchant
-    );
-    if (fingerprint) {
-      this.fingerprintMap.set(fingerprint, {
-        id: tx.id,
-        timestamp: tx.timestamp,
-        referenceNumber: tx.referenceNumber,
-      });
-    }
-
-    this.recentEntries.push({
-      id: tx.id,
-      amount: tx.amount,
-      accountMask: tx.accountMask || 'XXXX',
-      timestamp: tx.timestamp,
-      type: tx.type,
-      merchant: tx.merchant,
-      bank: tx.bank,
-      referenceNumber: tx.referenceNumber,
-    });
-    if (this.recentEntries.length > this.MAX_RECENT_ENTRIES) {
-      this.recentEntries.shift();
-    }
-  }
-
-  public static generateFingerprint(
-    amount: number,
-    accountMask: string,
-    type: string,
-    merchant?: string
-  ): string | null {
-    const normalizedMerchant = merchant?.trim().toLowerCase();
-    if (
-      !normalizedMerchant ||
-      GENERIC_MERCHANT_REGEX.test(normalizedMerchant)
-    ) {
-      return null;
-    }
-
-    return amount.toFixed(2) + '_' + accountMask + '_' + type + '_' + normalizedMerchant;
+    if (tx.isDuplicate) return;
+    this.recentEntries.push({ ...tx });
+    if (this.recentEntries.length > 150) this.recentEntries.shift();
   }
 
   public static collapseDuplicates(
@@ -388,17 +347,10 @@ export class DuplicateDetectionEngine {
     const duplicates: Array<{ primaryId: string; duplicate: ParsedTransaction }> = [];
 
     for (const tx of sorted) {
-      let matchedPrimary: ParsedTransaction | null = null;
-      for (let i = primaries.length - 1; i >= 0; i--) {
-        const match = evaluateCandidateMatch(tx, primaries[i], {
-          windowMinutes,
-          crossAppWindowMinutes,
-        });
-        if (match?.isDuplicate) {
-          matchedPrimary = primaries[i];
-          break;
-        }
-      }
+      const match = findMatch(tx, primaries, { windowMinutes, crossAppWindowMinutes });
+      const matchedPrimary = match.isDuplicate
+        ? primaries.find((item) => item.id === match.duplicateOfId)
+        : undefined;
 
       if (matchedPrimary) {
         duplicates.push({ primaryId: matchedPrimary.id, duplicate: tx });
@@ -432,125 +384,27 @@ export class DuplicateDetectionEngine {
 
   public static async isDuplicate(
     candidate: ExtractedTransaction,
-    options: { checkDatabase?: boolean; windowMinutes?: number; crossAppWindowMinutes?: number } = {}
+    options: {
+      checkDatabase?: boolean;
+      windowMinutes?: number;
+      crossAppWindowMinutes?: number;
+    } = {}
   ): Promise<DuplicateCheckResult> {
-    const {
-      checkDatabase = true,
-      windowMinutes = 15,
-      crossAppWindowMinutes = 15,
-    } = options;
+    const { checkDatabase = true, windowMinutes = 15, crossAppWindowMinutes = 15 } = options;
 
-    const candRef = normalizeRef(candidate.referenceNumber);
-    if (candRef) {
-      const cached = this.refNumberMap.get(candRef);
-      if (cached) {
-        const diffMs = Math.abs(candidate.timestamp - cached.timestamp);
-        if (diffMs <= 72 * 60 * 60 * 1000) {
-          return {
-            isDuplicate: true,
-            duplicateOfId: cached.id,
-            reason: 'Duplicate reference number: ' + candidate.referenceNumber,
-          };
-        }
-      }
-    }
+    const windows = { windowMinutes, crossAppWindowMinutes };
+    if (!checkDatabase) return findMatch(candidate, this.recentEntries, windows);
 
-    const fingerprint = this.generateFingerprint(
+    // Persisted primaries include enrichment, dismissals and account changes.
+    // Do not let a stale cache entry override them after a restart or a retry.
+    const windowMs = Math.max(windowMinutes, crossAppWindowMinutes) * 60_000;
+    const entries = await SmsDao.findPotentialDuplicates(
       candidate.amount,
-      candidate.accountMask,
       candidate.type,
-      candidate.merchant
+      new Date(candidate.timestamp - windowMs).toISOString(),
+      new Date(candidate.timestamp + windowMs).toISOString(),
+      normalizeRef(candidate.referenceNumber) || undefined
     );
-    const cachedFingerprint = fingerprint
-      ? this.fingerprintMap.get(fingerprint)
-      : undefined;
-    const cachedRef = normalizeRef(cachedFingerprint?.referenceNumber);
-    const hasDistinctRefNumbers =
-      Boolean(candRef) && Boolean(cachedRef) && candRef !== cachedRef;
-
-    if (
-      cachedFingerprint &&
-      !hasDistinctRefNumbers &&
-      Math.abs(candidate.timestamp - cachedFingerprint.timestamp) <=
-        windowMinutes * 60 * 1000
-    ) {
-      return {
-        isDuplicate: true,
-        duplicateOfId: cachedFingerprint.id,
-        reason: 'Matched merchant, amount, account, and direction within the duplicate window',
-      };
-    }
-
-    for (let i = this.recentEntries.length - 1; i >= 0; i--) {
-      const entry = this.recentEntries[i];
-      const match = evaluateCandidateMatch(candidate, entry, {
-        windowMinutes,
-        crossAppWindowMinutes,
-      });
-      if (match?.isDuplicate) {
-        return match;
-      }
-    }
-
-    if (checkDatabase) {
-      const windowMs = windowMinutes * 60 * 1000;
-      const windowStart = new Date(candidate.timestamp - windowMs).toISOString();
-      const windowEnd = new Date(candidate.timestamp + windowMs).toISOString();
-
-      try {
-        const dbMatches = await SmsDao.findPotentialDuplicates(
-          candidate.amount,
-          candidate.accountMask,
-          candidate.type,
-          candidate.merchant,
-          windowStart,
-          windowEnd,
-          candidate.referenceNumber
-        );
-
-        if (dbMatches.length > 0) {
-          const validDbMatch = dbMatches.find((match) => {
-            const matchRef = normalizeRef(match.referenceNumber);
-            return !(candRef && matchRef && candRef !== matchRef);
-          });
-          if (validDbMatch) {
-            return {
-              isDuplicate: true,
-              duplicateOfId: validDbMatch.id,
-              reason:
-                normalizeRef(validDbMatch.referenceNumber) === candRef && candRef
-                  ? 'Matched database reference number: ' + candidate.referenceNumber
-                  : 'Matched database transaction within ' + windowMinutes + 'm window',
-            };
-          }
-        }
-
-        if (typeof SmsDao.findCrossAppDuplicates === 'function') {
-          const broadWindowMs = Math.max(windowMinutes, crossAppWindowMinutes) * 60 * 1000;
-          const crossStart = new Date(candidate.timestamp - broadWindowMs).toISOString();
-          const crossEnd = new Date(candidate.timestamp + broadWindowMs).toISOString();
-          const crossMatches = await SmsDao.findCrossAppDuplicates(
-            candidate.amount,
-            candidate.type,
-            crossStart,
-            crossEnd
-          );
-
-          for (const match of crossMatches) {
-            const semanticMatch = evaluateCandidateMatch(candidate, match, {
-              windowMinutes,
-              crossAppWindowMinutes,
-            });
-            if (semanticMatch?.isDuplicate) {
-              return semanticMatch;
-            }
-          }
-        }
-      } catch {
-        // Database access is unavailable in isolated parser tests.
-      }
-    }
-
-    return { isDuplicate: false };
+    return findMatch(candidate, entries, windows);
   }
 }

@@ -24,7 +24,7 @@ jest.mock('@/modules/sms/storage/smsDao', () => ({
   SmsDao: {
     getUnlinkedParsedTransactions: jest.fn(),
     markParsedTransactionsDenied: jest.fn(),
-    getSmsStats: jest.fn(),
+    getPendingReviewCount: jest.fn(),
   },
 }));
 
@@ -92,12 +92,18 @@ describe('useSmsStore & useNotificationStore batch sync', () => {
       totalReceived: 0,
       bankBreakdown: {},
     });
-    (SmsDao.getSmsStats as jest.Mock).mockResolvedValue({ totalReview: 0 });
+    (SmsDao.getPendingReviewCount as jest.Mock).mockResolvedValue(0);
     (SmsDao.markParsedTransactionsDenied as jest.Mock).mockResolvedValue(undefined);
     (NativeNotificationListenerAdapter.getListenerHealth as jest.Mock).mockResolvedValue({
       listenerConnected: true,
       pendingCount: 0,
     });
+  });
+
+  it('refreshes the Activity badge with the pending count alone', async () => {
+    jest.mocked(SmsDao.getPendingReviewCount).mockResolvedValueOnce(3);
+    await useSmsStore.getState().refreshReviewQueueCount();
+    expect(useSmsStore.getState().reviewQueueCount).toBe(3);
   });
 
   it('syncPendingTransactions collapses duplicate unlinked rows and opens prompt when requested', async () => {

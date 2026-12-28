@@ -119,7 +119,7 @@ export function formatCompactCalendarAmount(
   if (absVal >= 1000) {
     return formatCompactNumber(absVal / 1000, 'k');
   }
-  return `${currencySymbol}${Math.round(absVal)}`;
+  return `${currencySymbol}${Math.round(absVal * 100) / 100}`;
 }
 
 /**

@@ -36,7 +36,7 @@ describe('monthly SQL queries', () => {
 
     expect(totals).toEqual({ income: 50000, expenses: 20000 });
     const [sql, params] = mockDb.getFirstAsync.mock.calls[0];
-    expect(sql).toContain("WHEN date LIKE '%T%' THEN SUBSTR(date(date, 'localtime'), 1, 7)");
+    expect(sql).toContain("CASE WHEN length(date) = 10 THEN date ELSE date(date, 'localtime') END");
     expect(sql).not.toContain(' OR ');
     expect(params).toEqual(['2026-11']);
   });
@@ -45,7 +45,7 @@ describe('monthly SQL queries', () => {
     await getTopMerchants(11, 2026, 5);
 
     const [sql, params] = mockDb.getAllAsync.mock.calls[0];
-    expect(sql).toContain("WHEN date LIKE '%T%' THEN SUBSTR(date(date, 'localtime'), 1, 7)");
+    expect(sql).toContain("CASE WHEN length(date) = 10 THEN date ELSE date(date, 'localtime') END");
     expect(sql).not.toContain(' OR ');
     expect(params).toEqual(['2026-11', 5]);
   });
@@ -101,10 +101,12 @@ describe('monthly SQL queries', () => {
 
     expect(rows).toEqual([expectedRow]);
     expect(queryCalls).toHaveLength(1);
-    expect(queryCalls[0].sql).toContain("SUBSTR(date(t.date, 'localtime'), 1, 10)");
-    expect(queryCalls[0].sql).toContain("SUBSTR(date(t.date, 'localtime'), 1, 7)");
-    expect(queryCalls[0].sql).toContain('GROUP BY date');
-    expect(queryCalls[0].params).toEqual(['acc-1', 'acc-1', 'expense', '2026-11']);
+    expect(queryCalls[0].sql).toContain("CASE WHEN length(t.date) = 10 THEN t.date ELSE date(t.date, 'localtime') END");
+    // GROUP BY date would resolve to the original timestamp, splitting a local day.
+    expect(queryCalls[0].sql).toContain('GROUP BY 1');
+    expect(queryCalls[0].params).toEqual([
+      'acc-1', 'acc-1', 'expense', '2026-10-30', '2026-11-01', '2026-12-03', '2026-11-30',
+    ]);
   });
 
   it('getTransactions dateFrom/dateTo filters use local calendar date expression', async () => {
@@ -121,8 +123,8 @@ describe('monthly SQL queries', () => {
     });
 
     expect(queryCalls).toHaveLength(1);
-    expect(queryCalls[0].sql).toContain("SUBSTR(date(t.date, 'localtime'), 1, 10)");
-    expect(queryCalls[0].params).toEqual(['2026-11-26', '2026-11-26']);
+    expect(queryCalls[0].sql).toContain("CASE WHEN length(t.date) = 10 THEN t.date ELSE date(t.date, 'localtime') END");
+    expect(queryCalls[0].params).toEqual(['2026-11-24', '2026-11-26', '2026-11-29', '2026-11-26']);
   });
 
   it('getDateRangeTotals aggregates cross-month ranges using local date filters', async () => {
@@ -147,8 +149,19 @@ describe('monthly SQL queries', () => {
       count: 6,
     });
     const [sql, params] = mockDb.getFirstAsync.mock.calls[0];
-    expect(sql).toContain("SUBSTR(date(t.date, 'localtime'), 1, 10)");
-    expect(params).toEqual(['acc-1', 'acc-1', '2026-10-28', '2026-11-05']);
+    expect(sql).toContain("CASE WHEN length(t.date) = 10 THEN t.date ELSE date(t.date, 'localtime') END");
+    expect(params).toEqual([
+      'acc-1', 'acc-1', '2026-10-26', '2026-10-28', '2026-11-08', '2026-11-05',
+    ]);
+  });
+
+  it('uses the same date and ID ordering for the cursor and the page', async () => {
+    const cursor = { date: '2026-12-26', id: 'tx-25' };
+    await getTransactions({ type: 'expense', limit: 26 }, cursor);
+    expect(mockDb.getAllAsync).toHaveBeenCalledWith(
+      expect.stringMatching(/AND \(t\.date, t\.id\) < \(\?, \?\)\s+ORDER BY t\.date DESC, t\.id DESC\s+LIMIT \?$/),
+      ['expense', cursor.date, cursor.id, 26]
+    );
   });
 
   it('getTransactions with limit scopes tag lookup to returned transaction IDs', async () => {

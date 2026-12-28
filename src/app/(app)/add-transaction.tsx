@@ -26,7 +26,13 @@ import {
   pickDefaultAccountId,
   pickDefaultSourceAccountId,
 } from '@/utils/account-metrics';
-import { formatCurrency, formatLocalDate, getCurrencySymbol } from '@/utils/format';
+import {
+  formatCurrency,
+  formatLocalDate,
+  getCurrencySymbol,
+  getTransactionDay,
+  resolveTransactionDate,
+} from '@/utils/format';
 import { getAccountTypeIcon, getCategoryIcon } from '@/utils/icons';
 import { MaterialIcons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
@@ -74,6 +80,7 @@ export default function AddTransactionScreen() {
 
   const params = useLocalSearchParams<{
     id?: string;
+    date?: string;
     type?: TransactionType;
     toAccountId?: string;
     accountId?: string;
@@ -117,7 +124,9 @@ export default function AddTransactionScreen() {
       ? CATEGORIES.find((c) => c.toLowerCase() === params.category?.toLowerCase()) || params.category
       : CATEGORIES[0]
   );
-  const [date, setDate] = useState(formatLocalDate(new Date()));
+  const [date, setDate] = useState(() =>
+    params.date ? getTransactionDay(params.date) ?? '' : formatLocalDate()
+  );
   const [accountId, setAccountId] = useState<string | null>(params.accountId || null);
   const [toAccountId, setToAccountId] = useState<string | null>(params.toAccountId || null);
   const [note, setNote] = useState(params.note || '');
@@ -249,7 +258,7 @@ export default function AddTransactionScreen() {
           : transaction.merchant
       );
       setCategory(transaction.category);
-      setDate(transaction.date ? transaction.date.split('T')[0] : formatLocalDate(new Date()));
+      setDate(getTransactionDay(transaction.date) ?? '');
       setAccountId(transaction.accountId);
       setNote(transaction.note || '');
       if ('toAccountId' in transaction) {
@@ -294,6 +303,7 @@ export default function AddTransactionScreen() {
   React.useEffect(() => {
     if (isEditing) return;
     const signature = JSON.stringify({
+      date: params.date ?? null,
       amount: params.amount ?? null,
       merchant: params.merchant ?? null,
       category: params.category ?? null,
@@ -304,6 +314,7 @@ export default function AddTransactionScreen() {
       recurring: params.recurring ?? null,
     });
     const hasAnyPrefill =
+      Boolean(params.date) ||
       Boolean(params.amount) ||
       Boolean(params.merchant) ||
       Boolean(params.category) ||
@@ -318,6 +329,7 @@ export default function AddTransactionScreen() {
     if (paramsInitializedSignatureRef.current === signature) return;
 
     paramsInitializedSignatureRef.current = signature;
+    if (params.date) setDate(getTransactionDay(params.date) ?? '');
     if (params.amount) setAmountStr(params.amount);
     if (params.merchant) setMerchant(params.merchant);
     if (params.category) {
@@ -342,6 +354,7 @@ export default function AddTransactionScreen() {
       setIsRecurring(true);
     }
   }, [
+    params.date,
     params.amount,
     params.merchant,
     params.category,
@@ -413,10 +426,10 @@ export default function AddTransactionScreen() {
       showToast('Please enter a valid amount greater than 0', 'error');
       return;
     }
-    // Merchant description is optional
-    // Basic date validation (handles full ISO strings and YYYY-MM-DD)
-    const normalizedDate = date.includes('T') ? date.split('T')[0] : date.trim();
-    if (!normalizedDate || normalizedDate.length !== 10) {
+    const now = new Date();
+    const normalizedDate = date.trim();
+    const finalDate = resolveTransactionDate(normalizedDate, transaction?.date, now);
+    if (!finalDate) {
       showToast('Please enter date in YYYY-MM-DD format', 'error');
       return;
     }
@@ -442,19 +455,7 @@ export default function AddTransactionScreen() {
       }));
     }
 
-    const now = new Date();
-    const pad = (n: number) => n.toString().padStart(2, '0');
-    const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-
-    let finalDate = normalizedDate;
-    if (id && transaction?.date && transaction.date.startsWith(normalizedDate) && transaction.date.includes('T')) {
-      finalDate = transaction.date;
-    } else {
-      const [y, m, d] = normalizedDate.split('-').map(Number);
-      const dateWithTime = new Date(y, m - 1, d, now.getHours(), now.getMinutes(), now.getSeconds());
-      finalDate = !isNaN(dateWithTime.getTime()) ? dateWithTime.toISOString() : new Date().toISOString();
-    }
-
+    const today = formatLocalDate(now);
     const txData = {
       accountId,
       toAccountId: type === 'transfer' ? toAccountId || undefined : undefined,
@@ -468,7 +469,7 @@ export default function AddTransactionScreen() {
       note: note.trim(),
       receiptUri: receiptUri || undefined,
       tags: tags.length > 0 ? tags : undefined,
-      createdAt: transaction?.createdAt || new Date().toISOString(),
+      createdAt: transaction?.createdAt || now.toISOString(),
     };
 
     if (isEditing && id) {
@@ -741,10 +742,8 @@ export default function AddTransactionScreen() {
           setCategory(matched || scanResult.category);
         }
         if (scanResult.date) {
-          const cleanDate = scanResult.date.includes('T') ? scanResult.date.split('T')[0] : scanResult.date.trim();
-          if (/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
-            setDate(cleanDate);
-          }
+          const cleanDate = getTransactionDay(scanResult.date);
+          if (cleanDate) setDate(cleanDate);
         }
 
         // Reconcile and activate split mode when multiple line items are detected

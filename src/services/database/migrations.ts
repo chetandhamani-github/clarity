@@ -86,7 +86,7 @@ export async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
     );
 
     CREATE INDEX IF NOT EXISTS idx_transactions_account ON transactions(account_id);
-    CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(date DESC);
+    CREATE INDEX IF NOT EXISTS idx_transactions_activity ON transactions(date DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_transactions_category ON transactions(category);
     CREATE INDEX IF NOT EXISTS idx_goal_contributions_goal ON goal_contributions(goal_id);
     CREATE INDEX IF NOT EXISTS idx_budget_plans_month_year ON budget_plans(month, year);

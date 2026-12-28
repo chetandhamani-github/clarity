@@ -1,29 +1,19 @@
-import { TransactionExtractor } from '@/modules/sms/extractor/transactionExtractor';
-import type {
-  ClassificationResult,
-  ExtractedTransaction,
-  TransactionDirection,
-} from '@/modules/sms/types';
+import { isNotificationAction } from '@/utils/transaction-display';
+import type { ExtractedTransaction, ReviewReason, SmsClassification } from '@/modules/sms/types';
+import {
+  identifyPayment, isPushNoise, isExecutedPaymentAlert, paymentMerchant,
+  paymentReference, paymentTimestamp, transactionText,
+} from './notificationTransaction';
 import { getTargetAppConfig } from '../constants';
 import type { RawNotificationPayload } from '../types';
 
 const GENERIC_TITLE_REGEX =
-  /(?:₹|rs\.?|inr|\$|€|£|\bpaid\b|\breceived\b|\bdebited\b|\bcredited\b|\btransaction\b|\bpayment\b|\balert\b|\bnotification\b|\bbill\b|\botp\b|\breminder\b|\bstatement\b|\bsuccess(?:ful)?\b|\bfailed\b|\bdeclined\b|\baccount\b|\ba\/?c\b)/i;
+  /(?:₹|\b(?:rs\.?|inr)\s*\d|\$|€|£|\bpaid\b|\breceived\b|\bdebited\b|\bcredited\b|\btransaction\b|\bpayment\b|\balert\b|\bnotification\b|\bbill\b|\botp\b|\breminder\b|\bstatement\b|\bsuccess(?:ful)?\b|\bfailed\b|\bdeclined\b|\baccount\b|\ba\/?c\b)/i;
 
 const ACTION_ONLY_TEXT_REGEX =
   /^(?:you\s+)?(?:paid|sent|received)\s+(?:you\s+)?(?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d{1,2})?(?:\s|$)/i;
 
 const INCOMING_YOU_REGEX = /^(?:paid|sent|transferred)\s+you\b|^you\s+received\b/i;
-
-const NOTIFICATION_NOISE_PATTERNS: RegExp[] = [
-  /\b(?:scratch\s*card|spin\s+and\s+win|better\s+luck\s+next\s+time|refer\s+and\s+earn|invite\s+friends)\b/i,
-  /\b(?:upi\s*pin\s*(?:set|changed|reset)|upi\s*lite\s*(?:activated|enabled)|logged\s*in|login\s*alert)\b/i,
-  /\b(?:rate\s+your\s+experience|share\s+feedback|complete\s+your\s+kyc)\b/i,
-  /\b(?:pay\s+(?:₹|rs\.?|inr)?\s*[\d,]+(?:\.\d{1,2})?\s+more\s+to\s+unlock|unlock\s+(?:cashback|reward|offer))\b/i,
-];
-
-const EXECUTED_PAYMENT_REGEX =
-  /\b(?:upi\s+)?(?:payment|txn|transaction|transfer)\s+(?:of\s+[\s\S]{0,60}?)?(?:is\s+|was\s+)?(?:successful|completed|done|processed|approved)\b/i;
 
 const BANK_KEYWORD_RULES: Array<{ pattern: RegExp; canonical: string }> = [
   { pattern: /\bhdfc\b/i, canonical: 'HDFC Bank' },
@@ -88,9 +78,6 @@ const SOURCE_MASK_CONTEXT_REGEX =
 const BANK_SEPARATOR_MASK_REGEX =
   /\b(?:debited\s+from|deducted\s+from|paid\s+from|completed\s+(?:via|using)|paid\s+(?:via|using)|via|using|from|credited\s+to(?:\s+your)?)\s+(?:your\s+)?([A-Za-z][A-Za-z\s]{1,30}?)\s*(?:-\s*|:\s*|\.{2,}\s*|[xX*•]+\s*)(\d{3,4})\b/gi;
 
-const GENERIC_ACCOUNT_MERCHANT_REGEX =
-  /^(?:your\s+)?(?:a\/?c|acct?\.?|account|card|bank(?:\s+account)?)(?:\s+(?:no\.?|number|ending(?:\s+(?:with|in))?)?\s*[xX*•#.-]*\d*)?$/i;
-
 const ACCOUNT_PREFIX_MASK_REGEX =
   /(?:a\/?c(?:count)?|acct?\.?|account|card)\s*(?:no\.?|number)?\s*(?:ending(?:\s+(?:with|in))?)?\s*(?:[:#-]\s*|(?:\.{2,}\s*)|\s+)([xX*•#-]*\d{3,18})\b/gi;
 
@@ -121,7 +108,7 @@ function isLikelyCounterpartyTitle(
   const clean = title.trim();
   if (clean.length < 2 || clean.length > 60) return false;
   if (appName && clean.toLowerCase() === appName.trim().toLowerCase()) return false;
-  if (GENERIC_TITLE_REGEX.test(clean)) return false;
+  if (GENERIC_TITLE_REGEX.test(clean) || isNotificationAction(clean)) return false;
   if (/^\d+$/.test(clean)) return false;
   return true;
 }
@@ -210,14 +197,25 @@ function formatMaskDigits(digits: string): string {
   return digits.length > 4 ? digits.slice(-4) : digits;
 }
 
-export class NotificationExtractor {
-  public static isPushNoise(body: string): boolean {
-    return NOTIFICATION_NOISE_PATTERNS.some((pattern) => pattern.test(body));
-  }
+type NotificationExtraction =
+  | { status: 'ignore'; reason: string }
+  | { status: 'review'; reason: ReviewReason; data: Partial<ExtractedTransaction> }
+  | { status: 'confirmed'; transaction: ExtractedTransaction; classification: SmsClassification };
 
-  public static isExecutedPaymentAlert(body: string): boolean {
-    return EXECUTED_PAYMENT_REGEX.test(body);
+function categoryHint(text: string, type: ExtractedTransaction['type']): SmsClassification {
+  if (type === 'CREDIT') {
+    return /\b(?:salary|payroll|stipend)\b/i.test(text) ? 'SALARY_CREDIT' : 'TRANSACTION_CREDIT';
   }
+  if (/\b(?:atm|cash withdrawal)\b/i.test(text)) return 'ATM_WITHDRAWAL';
+  if (/\b(?:emi|installment|loan repayment)\b/i.test(text)) return 'EMI';
+  if (/\b(?:subscription|autopay|mandate executed|recurring payment)\b/i.test(text)) return 'SUBSCRIPTION';
+  if (/\b(?:bill payment|electricity bill|broadband bill|water bill|recharge)\b/i.test(text)) return 'BILL';
+  return 'TRANSACTION_DEBIT';
+}
+
+export class NotificationExtractor {
+  public static isPushNoise = isPushNoise;
+  public static isExecutedPaymentAlert = isExecutedPaymentAlert;
 
   /**
    * Context-aware bank resolution that prevents payee/merchant bank names
@@ -410,74 +408,54 @@ export class NotificationExtractor {
     );
   }
 
-  /**
-   * Extract a normalized transaction from a raw Android notification payload.
-   */
-  public static extract(
-    notification: RawNotificationPayload,
-    body: string,
-    classification?: ClassificationResult
-  ): ExtractedTransaction | null {
-    if (classification?.classification === 'PRE_DEBIT_NOTIFICATION' || this.isPushNoise(body)) {
-      return null;
-    }
+  public static analyze(notification: RawNotificationPayload): NotificationExtraction {
+    const raw = transactionText(notification);
+    const decision = identifyPayment(raw);
+    if (decision.status === 'ignore') return decision;
 
-    const isFutureDebitAlert =
-      /\b(?:will\s+be|is\s+scheduled\s+to\s+be|scheduled\s+for|is\s+set\s+to\s+be)\s+(?:debited|deducted|auto[- ]debited)\b/i.test(
-        body
-      ) || /\bpre[- ]debit\s+notification\b/i.test(body);
-    if (isFutureDebitAlert) {
-      return null;
-    }
-
-    const amount = TransactionExtractor.extractAmount(body);
-    if (!amount) {
-      return null;
-    }
-
-    let direction: TransactionDirection | null = TransactionExtractor.extractDirection(body);
-    if (!direction && EXECUTED_PAYMENT_REGEX.test(body)) {
-      direction = 'DEBIT';
-    }
-    if (!direction && classification) {
-      if (
-        classification.classification === 'TRANSACTION_DEBIT' ||
-        classification.classification === 'ATM_WITHDRAWAL' ||
-        classification.classification === 'EMI' ||
-        classification.classification === 'SUBSCRIPTION' ||
-        classification.classification === 'BILL'
-      ) {
-        direction = 'DEBIT';
-      } else if (classification.classification === 'SALARY_CREDIT') {
-        direction = 'CREDIT';
-      }
-    }
-
-    if (!direction) {
-      return null;
-    }
-
-    const bank = this.resolveBank(notification, body);
-    const accountMask = this.extractAccountMask(body) || 'XXXX';
-    const referenceNumber = TransactionExtractor.extractReferenceNumber(body) || undefined;
-    const isCard = this.isCreditCard(body, bank);
-    const availableBalance = !isCard
-      ? (TransactionExtractor.extractAvailableBalance(body) ?? undefined)
-      : undefined;
-    const rawMerchant = TransactionExtractor.extractMerchant(body, bank)
-      .replace(/\s+(?:was\s+|is\s+)?(?:successful|completed|done|processed)$/i, '')
-      .trim();
-    const merchant = GENERIC_ACCOUNT_MERCHANT_REGEX.test(rawMerchant) ? '' : rawMerchant;
-
-    return {
-      amount,
-      type: direction,
-      merchant,
+    // Subtext provides account details, never evidence that money moved.
+    const text = decision.status === 'confirmed' ? decision.text : raw;
+    const title = (notification.title || '').trim();
+    const counterparty = isLikelyCounterpartyTitle(title, notification.appName, notification.packageName)
+      && text.startsWith(title + '\n') && !isPushNoise(title) ? title : undefined;
+    const detailsText = counterparty ? text.slice(counterparty.length).trim() : text;
+    // A credit may mention the sender's bank before our own account.
+    const accountText = decision.type === 'CREDIT'
+      ? detailsText.replace(/\bfrom [^\n,;]{1,80}?(?=\b(?:credited to|deposited in|received in)\b|[\n,;]|$)/gi, '')
+      : detailsText.split(/\band (?:credited to|[^\n]{1,65} credited\b)/i)[0];
+    const subText = notification.subText?.trim();
+    const accountHint = subText && matchCanonicalBankName(subText) && /[x*•-]+\s*\d{3,4}\b/i.test(subText)
+      ? 'via ' + subText : subText;
+    const metadata = [accountText, accountHint].filter(Boolean).join('\n');
+    const bank = this.resolveBank(notification, metadata);
+    const details = {
       bank,
-      accountMask,
-      referenceNumber,
-      availableBalance,
-      timestamp: notification.postTime || Date.now(),
+      accountMask: this.extractAccountMask(metadata) || 'XXXX',
+      referenceNumber: paymentReference([text, subText].join('\n')),
+      merchant: decision.type ? paymentMerchant(detailsText, decision.type, counterparty) : '',
+      timestamp: paymentTimestamp(text, notification.postTime || Date.now()),
+      sourceApp: notification.appName || notification.packageName,
     };
+    if (decision.status === 'review') {
+      return {
+        status: 'review', reason: decision.reason,
+        data: { ...details, type: decision.type, amount: decision.amount },
+      };
+    }
+    return {
+      status: 'confirmed',
+      classification: categoryHint(text, decision.type),
+      transaction: {
+        ...details,
+        amount: decision.amount,
+        type: decision.type,
+        availableBalance: this.isCreditCard(metadata, bank) ? undefined : decision.balance,
+      },
+    };
+  }
+
+  public static extract(notification: RawNotificationPayload, _body: string): ExtractedTransaction | null {
+    const result = this.analyze(notification);
+    return result.status === 'confirmed' ? result.transaction : null;
   }
 }

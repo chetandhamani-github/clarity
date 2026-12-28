@@ -1,7 +1,4 @@
-import {
-  getTransactionDisplayName,
-  hasMeaningfulMerchant,
-} from './transaction-display';
+import { getTransactionDisplayName, hasMeaningfulMerchant } from './transaction-display';
 
 describe('transaction display helpers', () => {
   it('uses the category when an SMS parser stored a generic bank transaction label', () => {
@@ -42,5 +39,17 @@ describe('transaction display helpers', () => {
         category: 'Transfer',
       })
     ).toBe('Transfer');
+  });
+
+  it('hides old Check descriptions only on captured alerts', () => {
+    const tx = { type: 'expense' as const, merchant: 'Check', category: 'Groceries' };
+    expect(getTransactionDisplayName({ ...tx, source: 'SMS' })).toBe('Groceries');
+    expect(getTransactionDisplayName({ ...tx, smsId: 'notif_1', merchant: 'Tap to check' })).toBe(
+      'Groceries'
+    );
+    expect(getTransactionDisplayName({ ...tx, source: 'MANUAL' })).toBe('Check');
+    expect(getTransactionDisplayName({ ...tx, source: 'SMS', merchant: 'Check Point Cafe' })).toBe(
+      'Check Point Cafe'
+    );
   });
 });

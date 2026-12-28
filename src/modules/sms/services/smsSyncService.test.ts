@@ -139,9 +139,8 @@ describe('SmsSyncService (notification delegation)', () => {
     );
     expect(mergeManualWithSmsTransaction).toHaveBeenCalledWith(
       'manual-tx-450',
-      expect.objectContaining({ smsId: 'notif-merge-1' })
+      expect.objectContaining({ smsId: 'notif-merge-1', parsedTxId: 'parsed-merge-1' })
     );
-    expect(SmsDao.linkClarityTransaction).toHaveBeenCalledWith('parsed-merge-1', 'manual-tx-450');
     expect(insertTransaction).not.toHaveBeenCalled();
   });
 
@@ -170,11 +169,11 @@ describe('SmsSyncService (notification delegation)', () => {
         amount: 250,
         type: 'expense',
         merchant: 'Chai Point',
+        parsedTxId: 'pending-upi-1',
         source: 'SMS',
       }),
       expect.any(Object)
     );
-    expect(SmsDao.linkClarityTransaction).toHaveBeenCalledWith('pending-upi-1', 'clarity-tx-1');
   });
 
   it('enriches an earlier sparse UPI alert when a richer bank notification arrives', async () => {

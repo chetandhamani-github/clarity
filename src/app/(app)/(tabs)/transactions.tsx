@@ -34,7 +34,8 @@ import {
 } from '@/hooks/use-transactions';
 import { useAccounts } from '@/hooks/use-accounts';
 import { useCategories } from '@/hooks/use-budget';
-import { formatCurrency, formatDate } from '@/utils/format';
+import { formatCurrency, formatDate, parseDateSafely } from '@/utils/format';
+import { useLocalToday } from '@/hooks/use-local-today';
 import {
   CalendarDateRange,
   getMonthDateBounds,
@@ -52,6 +53,7 @@ import {
   getTransactionListItemLayout,
   getTransactionListStyles,
 } from '@/components/transactions/VirtualizedTransactionRows';
+import { ActivityAddContext } from '@/components/transactions/ActivityAddContext';
 import { TransactionsCalendarCard } from '@/components/transactions/TransactionsCalendarCard';
 import { RecurringSchedulesList } from '@/components/transactions/RecurringSchedulesList';
 import { TransactionFilterModal, ActiveFilters, DatePreset } from '@/components/modals/TransactionFilterModal';
@@ -96,6 +98,8 @@ export default function TransactionsScreen({
   const currency = useAppStore((state) => state.currency);
   const hideBalances = useAppStore((state) => state.hideBalances);
 
+  const today = useLocalToday();
+  const [listHeaderHeight, setListHeaderHeight] = useState(0);
   const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
   const [isRecurringTab, setIsRecurringTab] = useState(false);
   const [calendarYear, setCalendarYear] = useState(() => new Date().getFullYear());
@@ -179,9 +183,11 @@ export default function TransactionsScreen({
     return resolvePresetDateRange(
       filters.datePreset,
       filters.customDateFrom,
-      filters.customDateTo
+      filters.customDateTo,
+      parseDateSafely(today)
     );
   }, [
+    today,
     viewMode,
     selectedCalendarRange,
     calendarYear,
@@ -227,7 +233,7 @@ export default function TransactionsScreen({
       !isRangeWithinMonth(selectedCalendarRange, calendarYear, calendarMonth)
   );
 
-  const { rangeTotals: crossMonthRangeTotals } = useDateRangeTotals(
+  const { rangeTotals: crossMonthRangeTotals, isLoading: isRangeLoading } = useDateRangeTotals(
     queryFilters,
     isCalendarCrossMonth
   );
@@ -429,6 +435,14 @@ export default function TransactionsScreen({
     [selectedIds, hasSelectionMode]
   );
 
+  const getItemLayout = useCallback(
+    (data: ArrayLike<FlatTransactionListItem> | null | undefined, index: number) => {
+      const layout = getTransactionListItemLayout(data, index);
+      return { ...layout, offset: spacing.sm + listHeaderHeight + layout.offset };
+    },
+    [listHeaderHeight]
+  );
+
   const handleLoadMore = useCallback(() => {
     if (hasNextPage && !isFetchingNextPage) {
       fetchNextPage();
@@ -609,7 +623,7 @@ export default function TransactionsScreen({
       setSelectedCalendarRange(null);
     } else if (filters.datePreset === 'last_month') {
       const last = new Date();
-      last.setMonth(last.getMonth() - 1);
+      last.setMonth(last.getMonth() - 1, 1);
       setCalendarYear(last.getFullYear());
       setCalendarMonth(last.getMonth() + 1);
       setSelectedCalendarRange(null);
@@ -634,12 +648,29 @@ export default function TransactionsScreen({
     const params: Record<string, string> = {};
     if (lockedAccountId) params.accountId = lockedAccountId;
     if (isRecurringTab) params.recurring = '1';
+    if (
+      !isRecurringTab &&
+      dateRange.dateFrom &&
+      dateRange.dateFrom === dateRange.dateTo &&
+      (viewMode === 'calendar' || filters.datePreset === 'custom')
+    ) {
+      params.date = dateRange.dateFrom;
+    }
     if (Object.keys(params).length > 0) {
       router.navigate({ pathname: '/add-transaction', params });
       return;
     }
     router.navigate('/add-transaction');
-  }, [router, lockedAccountId, isRecurringTab]);
+  }, [router, lockedAccountId, isRecurringTab, dateRange, viewMode, filters.datePreset]);
+
+  const activityAdd = React.useContext(ActivityAddContext);
+  React.useLayoutEffect(() => {
+    if (!activityAdd || showBack) return;
+    activityAdd.current = navigateToAddTransaction;
+    return () => {
+      activityAdd.current = null;
+    };
+  }, [activityAdd, showBack, navigateToAddTransaction]);
 
   const handleAddRecurring = useCallback(
     (opts?: { type?: TransactionType; accountId?: string; toAccountId?: string }) => {
@@ -724,7 +755,7 @@ export default function TransactionsScreen({
 
   const renderListHeader = useMemo(
     () => (
-      <View>
+      <View onLayout={(event) => setListHeaderHeight(event.nativeEvent.layout.height)}>
         <View style={styles.searchRow}>
           <TouchableOpacity style={styles.searchBar} onPress={navigateToSearch}>
             <MaterialIcons name="search" size={20} color={colors.primary} />
@@ -856,13 +887,14 @@ export default function TransactionsScreen({
 
         {!isRecurringTab && viewMode === 'calendar' && (
           <TransactionsCalendarCard
+            todayYmd={today}
             year={calendarYear}
             month={calendarMonth}
             selectedRange={selectedCalendarRange}
             dailyTotals={dailyTotals}
             dailyMap={dailyMap}
             rangeSummaryOverride={isCalendarCrossMonth ? crossMonthRangeTotals : null}
-            isLoading={isCalendarTotalsLoading}
+            isLoading={isCalendarTotalsLoading || (isCalendarCrossMonth && isRangeLoading)}
             currencyCode={currency}
             hideBalances={hideBalances}
             onPrevMonth={handleCalendarPrevMonth}
@@ -929,7 +961,9 @@ export default function TransactionsScreen({
       selectedCalendarRange,
       dailyTotals,
       dailyMap,
+      today,
       isCalendarTotalsLoading,
+      isRangeLoading,
       isCalendarCrossMonth,
       crossMonthRangeTotals,
       dateRange.dateFrom,
@@ -1102,7 +1136,7 @@ export default function TransactionsScreen({
           data={flatListItems}
           scrollEnabled={!isCalendarGliding}
           keyExtractor={keyExtractor}
-          getItemLayout={getTransactionListItemLayout}
+          getItemLayout={getItemLayout}
           renderItem={renderItem}
           ListHeaderComponent={renderListHeader}
           ListEmptyComponent={renderListEmpty}
@@ -1154,7 +1188,7 @@ export default function TransactionsScreen({
                 setSelectedCalendarRange(null);
               } else if (nextFilters.datePreset === 'last_month') {
                 const last = new Date();
-                last.setMonth(last.getMonth() - 1);
+                last.setMonth(last.getMonth() - 1, 1);
                 setCalendarYear(last.getFullYear());
                 setCalendarMonth(last.getMonth() + 1);
                 setSelectedCalendarRange(null);

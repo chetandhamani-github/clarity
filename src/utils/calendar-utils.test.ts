@@ -44,6 +44,7 @@ describe('calendar-utils', () => {
   });
 
   it('formatCompactCalendarAmount formats compact amounts for INR and USD', () => {
+    expect(formatCompactCalendarAmount(0.25, '₹', 'INR')).toBe('₹0.25');
     expect(formatCompactCalendarAmount(450, '₹', 'INR')).toBe('₹450');
     expect(formatCompactCalendarAmount(1250, '₹', 'INR')).toBe('₹1.3k');
     expect(formatCompactCalendarAmount(48000, '₹', 'INR')).toBe('₹48k');

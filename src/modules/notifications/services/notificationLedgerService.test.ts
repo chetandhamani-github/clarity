@@ -154,6 +154,8 @@ describe('NotificationLedgerService & resolveTargetAccountPreview', () => {
     const resolution = resolveTargetAccountPreview(upiTx, accounts);
     expect(resolution.account?.id).toBe('acc-primary-current');
     expect(resolution.reason).toBe('primary_fallback');
+    expect(resolution.requiresSelection).toBe(true);
+    expect(resolveTargetAccountPreview(upiTx, accounts, 'acc-savings').requiresSelection).toBeFalsy();
   });
 
   it('honors manual accountOverrides during import without auto-creating an account', async () => {
@@ -610,6 +612,22 @@ describe('NotificationLedgerService & resolveTargetAccountPreview', () => {
 
     await NotificationLedgerService.importParsedTransactions([tx]);
     expect(insertTransaction).not.toHaveBeenCalled();
+  });
+
+  it('does not use an unrelated manual purchase or a Check description', async () => {
+    const { getAllAccounts } = jest.requireMock<typeof import('@/services/database/account-dao')>('@/services/database/account-dao');
+    const { findManualMatch, insertTransaction, mergeManualWithSmsTransaction } = jest.requireMock<typeof import('@/services/database/transaction-dao')>('@/services/database/transaction-dao');
+    jest.mocked(getAllAccounts).mockResolvedValue([makeAccount({ institution: 'HDFC Bank' })]);
+    jest.mocked(findManualMatch).mockResolvedValueOnce({
+      id: 'manual', type: 'expense', amount: 500, accountId: 'acc-1', accountName: 'HDFC',
+      merchant: 'Zomato', category: 'Dining', date: '2026-12-28', note: '', isRecurring: false,
+    });
+    await NotificationLedgerService.importParsedTransactions([makeParsedTx()]);
+    expect(mergeManualWithSmsTransaction).not.toHaveBeenCalled();
+    expect(insertTransaction).toHaveBeenCalledWith(expect.objectContaining({ merchant: 'Swiggy' }), expect.anything());
+
+    await NotificationLedgerService.importParsedTransactions([makeParsedTx({ merchant: 'Check' })]);
+    expect(insertTransaction).toHaveBeenCalledWith(expect.objectContaining({ merchant: 'Food & Dining' }), expect.anything());
   });
 });
 

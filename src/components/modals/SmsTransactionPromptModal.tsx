@@ -145,6 +145,14 @@ export function SmsTransactionPromptModal({ visible, onDismiss }: Props) {
       return;
     }
 
+    const unresolved = pendingTransactions.find((tx) => selectedIds.has(tx.id) &&
+      resolveTargetAccountPreview(tx, accounts, accountOverrides[tx.id]).requiresSelection);
+    if (unresolved) {
+      setPickingAccountForTxId(unresolved.id);
+      showToast('Choose the account for this transaction.', 'info');
+      return;
+    }
+
     isSubmittingRef.current = true;
     setIsProcessing(true);
     try {
@@ -227,10 +235,7 @@ export function SmsTransactionPromptModal({ visible, onDismiss }: Props) {
                       </Text>
                       <Text style={styles.pickerSubtitle} numberOfLines={1}>
                         {pickingTx.merchant &&
-                        hasMeaningfulMerchant({
-                          merchant: pickingTx.merchant,
-                          category: pickingTx.category,
-                        })
+                        hasMeaningfulMerchant(pickingTx)
                           ? pickingTx.merchant.trim()
                           : pickingTx.category}{' '}
                         • {formatCurrency(pickingTx.amount)}
@@ -290,7 +295,8 @@ export function SmsTransactionPromptModal({ visible, onDismiss }: Props) {
                       }
                       renderItem={({ item: acc }: { item: Account }) => {
                         const effectiveSelectedId =
-                          accountOverrides[pickingTx.id] || pickingAutoResolution?.account?.id;
+                          accountOverrides[pickingTx.id] ||
+                          (pickingAutoResolution?.requiresSelection ? undefined : pickingAutoResolution?.account?.id);
                         const isChosen = effectiveSelectedId === acc.id;
                         const showLastFour = Boolean(
                           acc.lastFour && !acc.name.includes(acc.lastFour)
@@ -416,10 +422,7 @@ export function SmsTransactionPromptModal({ visible, onDismiss }: Props) {
                         const iconName = getCategoryIcon(item.category);
                         const displayName =
                           item.merchant &&
-                          hasMeaningfulMerchant({
-                            merchant: item.merchant,
-                            category: item.category,
-                          })
+                          hasMeaningfulMerchant(item)
                             ? item.merchant.trim()
                             : item.category;
 
@@ -438,7 +441,9 @@ export function SmsTransactionPromptModal({ visible, onDismiss }: Props) {
                           accountOverrides[item.id]
                         );
                         const resolvedAcc = resolution.account;
-                        const accountPillLabel = resolvedAcc
+                        const accountPillLabel = resolution.requiresSelection
+                          ? 'Choose account'
+                          : resolvedAcc
                           ? `${resolvedAcc.name}${
                               resolvedAcc.lastFour && !resolvedAcc.name.includes(resolvedAcc.lastFour)
                                 ? ` (..${resolvedAcc.lastFour})`

@@ -1,4 +1,6 @@
 import { useAppStore } from '@/store/use-app-store';
+import { formatLocalDateYmd } from './date';
+import { isValidYmd } from './calendar-utils';
 
 const numberFormatCache = new Map<string, Intl.NumberFormat>();
 const dateTimeFormatCache = new Map<string, Intl.DateTimeFormat>();
@@ -89,8 +91,7 @@ export function formatPercentage(value: number, decimals: number = 1): string {
 }
 
 export function formatLocalDate(date: Date = new Date()): string {
-  const pad = (n: number) => n.toString().padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  return formatLocalDateYmd(date);
 }
 
 export function parseDateSafely(dateInput: string | Date | number | null | undefined): Date {
@@ -114,7 +115,7 @@ export function parseDateSafely(dateInput: string | Date | number | null | undef
 
   // SQLite datetime format "YYYY-MM-DD HH:MM:SS" (stored in UTC)
   if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(str)) {
-    return new Date(str.replace(' ', 'T') + 'Z');
+    return parseDateSafely(str.replace(' ', 'T'));
   }
 
   // ISO string with time but NO timezone indicator "YYYY-MM-DDTHH:MM:SS..." (UTC)
@@ -123,6 +124,31 @@ export function parseDateSafely(dateInput: string | Date | number | null | undef
   }
 
   return new Date(str);
+}
+
+export function getTransactionDay(value: string): string | null {
+  const input = value.trim();
+  if (!input) return null;
+  const date = parseDateSafely(input);
+  if (!Number.isFinite(date.getTime())) return null;
+  const day = formatLocalDate(date);
+  if (isValidYmd(input) && input !== day) return null;
+  return day;
+}
+
+export function resolveTransactionDate(
+  day: string,
+  original: string | undefined,
+  now: Date
+): string | null {
+  if (!isValidYmd(day)) return null;
+  const [year, month, date] = day.split('-').map(Number);
+  const stamp = new Date(
+    year, month - 1, date, now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds()
+  );
+  if (formatLocalDate(stamp) !== day) return null;
+  if (original && getTransactionDay(original) === day) return original;
+  return stamp.toISOString();
 }
 
 export function formatDate(
@@ -270,62 +296,58 @@ export function formatTransactionTime(
   return null;
 }
 
-export function groupTransactionsByDate<T extends { date: string; createdAt?: string }>(
+interface DatedTransaction {
+  date: string;
+  createdAt?: string;
+}
+
+// TanStack Query retains unchanged rows when another page arrives.
+interface GroupingDate {
+  day: string;
+  time: number;
+  label?: string;
+}
+
+const transactionDates = new WeakMap<DatedTransaction, GroupingDate>();
+
+function getGroupingDate(tx: DatedTransaction): GroupingDate | null {
+  const cached = transactionDates.get(tx);
+  if (cached) return cached;
+
+  const day = getTransactionDay(tx.date);
+  if (!day) return null;
+  const timestamp = isValidYmd(tx.date) ? tx.createdAt : tx.date;
+  const time = timestamp ? parseDateSafely(timestamp).getTime() : NaN;
+  const entry = { day, time: Number.isFinite(time) ? time : -Infinity };
+  transactionDates.set(tx, entry);
+  return entry;
+}
+
+export function groupTransactionsByDate<T extends DatedTransaction>(
   transactions: T[]
 ): { date: string; label: string; items: T[] }[] {
-  const groups = new Map<string, T[]>();
-
+  const groups = new Map<string, { date: string; label: string; items: T[] }>();
   for (const tx of transactions) {
-    if (!tx || !tx.date) continue;
-    const dateKey = tx.date.includes('T')
-      ? formatLocalDate(parseDateSafely(tx.date))
-      : tx.date.trim();
-    const existing = groups.get(dateKey);
-    if (existing) {
-      existing.push(tx);
+    if (!tx?.date) continue;
+    const entry = getGroupingDate(tx);
+    if (!entry) continue;
+    const group = groups.get(entry.day);
+    if (group) {
+      group.items.push(tx);
     } else {
-      groups.set(dateKey, [tx]);
+      entry.label ??= formatDateGroup(entry.day);
+      groups.set(entry.day, { date: entry.day, label: entry.label, items: [tx] });
     }
   }
 
-  const getEffectiveTimeMs = (tx: T): number | null => {
-    if (!tx || !tx.date) return null;
-    const hasTime =
-      tx.date.includes('T') ||
-      /\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(tx.date) ||
-      /^\d{10,}$/.test(tx.date.trim());
-    if (hasTime) {
-      const t = parseDateSafely(tx.date).getTime();
-      if (!isNaN(t)) return t;
-    }
-    if (tx.createdAt) {
-      const t = parseDateSafely(tx.createdAt).getTime();
-      if (!isNaN(t)) return t;
-    }
-    return null;
-  };
-
-  return Array.from(groups.entries()).map(([dateKey, items]) => {
-    const sorted = [...items].sort((a, b) => {
-      const timeA = getEffectiveTimeMs(a);
-      const timeB = getEffectiveTimeMs(b);
-
-      if (timeA !== null && timeB !== null && timeA !== timeB) {
-        return timeB - timeA;
-      }
-      if (timeA !== null && timeB === null) {
-        return -1;
-      }
-      if (timeA === null && timeB !== null) {
-        return 1;
-      }
-      return 0;
+  // Raw UTC timestamps and plain calendar dates can interleave at midnight.
+  const result = Array.from(groups.values()).sort((a, b) => b.date.localeCompare(a.date));
+  for (const group of result) {
+    group.items.sort((a, b) => {
+      const first = transactionDates.get(a)!.time;
+      const second = transactionDates.get(b)!.time;
+      return first === second ? 0 : second - first;
     });
-
-    return {
-      date: dateKey,
-      label: formatDateGroup(dateKey),
-      items: sorted,
-    };
-  });
+  }
+  return result;
 }

@@ -1,6 +1,6 @@
 import { DeviceEventEmitter } from 'react-native';
 import { BillsRepository } from '@/modules/bills/database/bills.repository';
-import { DuplicateDetectionEngine } from '@/modules/sms/duplicate/duplicateDetectionEngine';
+import { areMerchantsCompatible, DuplicateDetectionEngine } from '@/modules/sms/duplicate/duplicateDetectionEngine';
 import { BillSettlementEngine } from '@/modules/sms/services/billSettlementEngine';
 import { SmsDao } from '@/modules/sms/storage/smsDao';
 import type { ParsedTransaction } from '@/modules/sms/types';
@@ -46,6 +46,7 @@ export interface AccountResolution {
   hasKnownBank: boolean;
   accountMask: string;
   accountType: 'savings' | 'credit';
+  requiresSelection?: boolean;
   willCreateAccountName?: string;
   willCreateAccountType?: 'savings' | 'credit';
 }
@@ -203,6 +204,7 @@ export function resolveTargetAccountPreview(
         return {
           account: matched,
           reason: 'exact_bank_and_mask',
+          requiresSelection: exactBankAndMask.length > 1,
           bankName,
           hasKnownBank,
           accountMask,
@@ -241,6 +243,7 @@ export function resolveTargetAccountPreview(
       return {
         account: matched,
         reason: 'bank_only',
+        requiresSelection: sameBank.length > 1,
         bankName,
         hasKnownBank,
         accountMask,
@@ -280,6 +283,7 @@ export function resolveTargetAccountPreview(
     return {
       account: primaryEligible,
       reason: 'primary_fallback',
+      requiresSelection: eligible.length > 1 || Boolean(accountMask),
       bankName,
       hasKnownBank,
       accountMask,
@@ -297,6 +301,7 @@ export function resolveTargetAccountPreview(
     return {
       account: genericOrDefault,
       reason: 'default_fallback',
+      requiresSelection: eligible.length > 1 || Boolean(accountMask),
       bankName,
       hasKnownBank,
       accountMask,
@@ -353,6 +358,9 @@ export class NotificationLedgerService {
     overrideAccountId?: string
   ): Promise<{ account: Account; updatedAccounts: Account[] }> {
     const resolution = resolveTargetAccountPreview(transaction, accounts, overrideAccountId);
+    if (resolution.requiresSelection) {
+      throw new Error('Choose an account for this transaction.');
+    }
     let nextAccounts = accounts;
 
     if (resolution.account) {
@@ -482,10 +490,11 @@ export class NotificationLedgerService {
     for (const transaction of sortedTransactions) {
       try {
         if (typeof SmsDao.getParsedTransactionById === 'function') {
-          const fresh = await SmsDao.getParsedTransactionById(transaction.id).catch(() => null);
+          const fresh = await SmsDao.getParsedTransactionById(transaction.id);
           if (fresh && (fresh.transactionId || fresh.isDuplicate)) {
             continue;
           }
+          if (fresh) Object.assign(transaction, fresh);
         }
 
         const overrideAccountId = options.accountOverrides?.[transaction.id];
@@ -500,22 +509,6 @@ export class NotificationLedgerService {
           this.isReconciledBankAccountType(matchedAccount.type) &&
           transaction.availableBalance !== undefined &&
           transaction.availableBalance !== null;
-
-        if (hasBalanceSnapshot && transaction.availableBalance !== undefined) {
-          await updateAccountBalance(matchedAccount.id, transaction.availableBalance);
-          accounts = accounts.map((acc) =>
-            acc.id === matchedAccount.id
-              ? { ...acc, balance: transaction.availableBalance! }
-              : acc
-          );
-          snapshotAccountIds.add(matchedAccount.id);
-          evaluateAccountBalanceAlerts({
-            id: matchedAccount.id,
-            name: matchedAccount.name,
-            type: matchedAccount.type,
-            balance: transaction.availableBalance,
-          }).catch(() => {});
-        }
 
         const effectiveMerchant =
           transaction.merchant && hasMeaningfulMerchant(transaction)
@@ -532,14 +525,17 @@ export class NotificationLedgerService {
           24
         );
 
-        if (manualMatch) {
+        if (manualMatch && (
+          manualMatch.type === 'transfer' ||
+          !hasMeaningfulMerchant(manualMatch) ||
+          areMerchantsCompatible(transaction.merchant, manualMatch.merchant)
+        )) {
           await mergeManualWithSmsTransaction(manualMatch.id, {
             smsId: transaction.smsId,
             parsedTxId: transaction.id,
             merchant: effectiveMerchant,
             date: new Date(transaction.timestamp).toISOString(),
           });
-          await SmsDao.linkClarityTransaction(transaction.id, manualMatch.id);
           transaction.transactionId = manualMatch.id;
           linkedCount += 1;
         } else {
@@ -598,7 +594,6 @@ export class NotificationLedgerService {
             );
           }
 
-          await SmsDao.linkClarityTransaction(transaction.id, createdTransaction.id);
           transaction.transactionId = createdTransaction.id;
           linkedCount += 1;
 
@@ -615,6 +610,22 @@ export class NotificationLedgerService {
               note: finalNote,
             });
           }
+        }
+
+        if (hasBalanceSnapshot && transaction.availableBalance !== undefined) {
+          await updateAccountBalance(matchedAccount.id, transaction.availableBalance);
+          accounts = accounts.map((acc) =>
+            acc.id === matchedAccount.id
+              ? { ...acc, balance: transaction.availableBalance! }
+              : acc
+          );
+          snapshotAccountIds.add(matchedAccount.id);
+          evaluateAccountBalanceAlerts({
+            id: matchedAccount.id,
+            name: matchedAccount.name,
+            type: matchedAccount.type,
+            balance: transaction.availableBalance,
+          }).catch(() => {});
         }
 
         if (txType === 'expense') {
@@ -686,7 +697,7 @@ export class NotificationLedgerService {
               `SELECT available_balance, transaction_date, transaction_id, bank, account_mask
                FROM parsed_transactions
                WHERE available_balance IS NOT NULL
-                 AND (duplicate_of IS NULL OR duplicate_of != 'USER_DELETED')
+                 AND transaction_id IS NOT NULL AND is_duplicate = 0
                ORDER BY transaction_date DESC, created_at DESC
                LIMIT 25`
             )) ?? [];
@@ -773,7 +784,8 @@ export class NotificationLedgerService {
 
     try {
       const original = await SmsDao.getParsedTransactionById(duplicateTx.duplicateOf);
-      if (!original) return false;
+      if (!original || original.isDuplicate || original.type !== duplicateTx.type ||
+          original.amount !== duplicateTx.amount) return false;
 
       const originalHasGenericBank =
         !original.bank || original.bank === 'Bank / UPI' || original.bank === 'Other Bank';

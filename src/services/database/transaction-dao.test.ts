@@ -52,7 +52,7 @@ describe('transaction-dao transfers and concurrency', () => {
         return [];
       }),
       getFirstAsync: jest.fn().mockResolvedValue(null),
-      runAsync: jest.fn().mockResolvedValue({}),
+      runAsync: jest.fn().mockResolvedValue({ changes: 1 }),
       execAsync: jest.fn().mockResolvedValue({}),
       withTransactionAsync: jest.fn(async (work: () => Promise<void>) => {
         await work();
@@ -94,6 +94,27 @@ describe('transaction-dao transfers and concurrency', () => {
       'UPDATE accounts SET balance = ROUND(COALESCE(balance, 0) + ?, 2), updated_at = ? WHERE id = ?',
       [2000, expect.any(String), 'acc-hdfc']
     );
+  });
+
+  it('rolls back a stale notification import before applying its balance change', async () => {
+    (getAccountById as jest.Mock).mockResolvedValue({ id: 'acc-1', balance: 900 });
+    mockDb.runAsync.mockImplementation(async (sql: string) => ({
+      changes: sql.includes('UPDATE parsed_transactions') ? 0 : 1,
+    }));
+    await expect(insertTransaction({
+      accountId: 'acc-1',
+      amount: 450,
+      type: 'expense',
+      merchant: 'Cafe',
+      category: 'Dining',
+      date: '2026-11-27',
+      isRecurring: false,
+      note: '',
+      source: 'SMS',
+      parsedTxId: 'parsed-1',
+    })).rejects.toThrow('no longer pending');
+    expect(mockDb.withTransactionAsync).toHaveBeenCalledTimes(1);
+    expect(mockDb.runAsync).not.toHaveBeenCalledWith(expect.stringContaining('UPDATE accounts'), expect.anything());
   });
 
   it('serializes concurrent insertTransaction writes so SQLite transactions never overlap', async () => {
@@ -278,8 +299,37 @@ describe('transaction-dao transfers and concurrency', () => {
     });
 
     expect(mockDb.runAsync).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE parsed_transactions SET transaction_id = ?'),
+      ['tx-manual-transfer', 'parsed-credit-1']
+    );
+    expect(mockDb.runAsync).toHaveBeenCalledWith(
       `UPDATE transactions SET source = 'SMS', status = 'VERIFIED', sms_id = COALESCE(sms_id, ?), parsed_tx_id = COALESCE(parsed_tx_id, ?), date = ? WHERE id = ?`,
       ['sms-credit-1', 'parsed-credit-1', '2026-11-27T12:00:00.000Z', 'tx-manual-transfer']
+    );
+  });
+
+  it('keeps a manual date when a matched bank alert arrives on the next local day', async () => {
+    mockDb.getFirstAsync.mockResolvedValueOnce({
+      id: 'tx-26',
+      account_id: 'account',
+      amount: 150,
+      type: 'expense',
+      merchant: 'Store',
+      category: 'Groceries',
+      date: '2026-12-26',
+      created_at: new Date(2026, 11, 26, 23, 59).toISOString(),
+    });
+    await mergeManualWithSmsTransaction('tx-26', {
+      smsId: 'alert',
+      parsedTxId: 'parsed',
+      date: new Date(2026, 11, 27, 0, 1).toISOString(),
+    });
+    expect(mockDb.runAsync).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE transactions SET'),
+      ['alert', 'parsed', 'tx-26']
+    );
+    expect(mockDb.execAsync).not.toHaveBeenCalledWith(
+      expect.stringMatching(/UPDATE transactions\s+SET date =/)
     );
   });
 });

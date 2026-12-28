@@ -1,3 +1,4 @@
+import { SmsDao } from '@/modules/sms/storage/smsDao';
 import { evaluateSmartRules } from '@/services/rules/rules-engine';
 import type {
   Account,
@@ -10,7 +11,8 @@ import type {
   TransactionWithAccount,
 } from '@/types';
 import { getLocalTodayYmd, shiftYmdDays } from '@/utils/date';
-import { formatLocalDate, parseDateSafely } from '@/utils/format';
+import { formatLocalDate, getTransactionDay, parseDateSafely } from '@/utils/format';
+import { getMonthDateBounds } from '@/utils/calendar-utils';
 import { getAccountById } from './account-dao';
 import {
   resyncRevertedBills,
@@ -88,9 +90,21 @@ function mapRow(row: TransactionRow): TransactionWithAccount {
   };
 }
 
-let schemaEnsured = false;
-export async function ensureTransactionsSchema(db: any) {
-  if (schemaEnsured) return;
+type Database = ReturnType<typeof getDatabase>;
+const schemaTasks = new WeakMap<Database, Promise<void>>();
+
+export function ensureTransactionsSchema(db: Database): Promise<void> {
+  const existing = schemaTasks.get(db);
+  if (existing) return existing;
+  const task = prepareTransactionsSchema(db).catch((error: unknown) => {
+    schemaTasks.delete(db);
+    throw error;
+  });
+  schemaTasks.set(db, task);
+  return task;
+}
+
+async function prepareTransactionsSchema(db: Database): Promise<void> {
   try {
     const tableInfo = (await db.getAllAsync?.('PRAGMA table_info(transactions)')) as { name: string }[] | undefined;
     const hasCreatedAt = tableInfo?.some((col) => col.name === 'created_at');
@@ -102,7 +116,7 @@ export async function ensureTransactionsSchema(db: any) {
   }
 
   try {
-    // 1. Backfill created_at and date from parsed_transactions for SMS transactions
+    // Backfill missing metadata without replacing a user-selected calendar date.
     await db.execAsync(`
       UPDATE transactions
       SET created_at = (
@@ -113,21 +127,6 @@ export async function ensureTransactionsSchema(db: any) {
       )
       WHERE (created_at IS NULL OR created_at = '')
         AND (parsed_tx_id IS NOT NULL OR id IN (SELECT transaction_id FROM parsed_transactions WHERE transaction_id IS NOT NULL));
-
-      UPDATE transactions
-      SET date = (
-        SELECT pt.transaction_date
-        FROM parsed_transactions pt
-        WHERE pt.id = transactions.parsed_tx_id OR pt.transaction_id = transactions.id
-        LIMIT 1
-      )
-      WHERE (date NOT LIKE '%T%' AND date NOT LIKE '% %')
-        AND (parsed_tx_id IS NOT NULL OR id IN (SELECT transaction_id FROM parsed_transactions WHERE transaction_id IS NOT NULL))
-        AND EXISTS (
-          SELECT 1 FROM parsed_transactions pt
-          WHERE (pt.id = transactions.parsed_tx_id OR pt.transaction_id = transactions.id)
-            AND pt.transaction_date IS NOT NULL
-        );
     `);
   } catch {
     // parsed_transactions might not exist in some environments
@@ -164,12 +163,15 @@ export async function ensureTransactionsSchema(db: any) {
   } catch {
     // ignore
   }
-
-  schemaEnsured = true;
 }
 
-const LOCAL_DATE_EXPR_T = `CASE WHEN t.date LIKE '%T%' THEN SUBSTR(date(t.date, 'localtime'), 1, 10) ELSE SUBSTR(t.date, 1, 10) END`;
-const LOCAL_MONTH_EXPR_T = `CASE WHEN t.date LIKE '%T%' THEN SUBSTR(date(t.date, 'localtime'), 1, 7) ELSE SUBSTR(t.date, 1, 7) END`;
+// Date-only values are local calendar days. ISO and SQLite timestamps are instants.
+function localDayExpression(column: 'date' | 't.date'): string {
+  return `CASE WHEN length(${column}) = 10 THEN ${column} ELSE date(${column}, 'localtime') END`;
+}
+
+const LOCAL_DATE_EXPR_T = localDayExpression('t.date');
+const LOCAL_MONTH_EXPR = `substr(${localDayExpression('date')}, 1, 7)`;
 
 function buildTransactionsWhereClause(filters?: Omit<TransactionFilters, 'limit' | 'offset'>): {
   whereClause: string;
@@ -204,15 +206,18 @@ function buildTransactionsWhereClause(filters?: Omit<TransactionFilters, 'limit'
     whereClause += ' AND (t.merchant LIKE ? OR t.note LIKE ?)';
     params.push(`%${filters.search}%`, `%${filters.search}%`);
   }
+  // Narrow the indexed scan first, including adjacent UTC days and explicit offsets.
   if (filters?.dateFrom) {
-    const fromStr = filters.dateFrom.includes('T') ? filters.dateFrom.split('T')[0] : filters.dateFrom;
-    whereClause += ` AND (${LOCAL_DATE_EXPR_T}) >= ?`;
-    params.push(fromStr);
+    const from = getTransactionDay(filters.dateFrom);
+    if (!from) throw new Error('Invalid start date');
+    whereClause += ` AND t.date >= ? AND (${LOCAL_DATE_EXPR_T}) >= ?`;
+    params.push(shiftYmdDays(from, -2), from);
   }
   if (filters?.dateTo) {
-    const toStr = filters.dateTo.includes('T') ? filters.dateTo.split('T')[0] : filters.dateTo;
-    whereClause += ` AND (${LOCAL_DATE_EXPR_T}) <= ?`;
-    params.push(toStr);
+    const to = getTransactionDay(filters.dateTo);
+    if (!to) throw new Error('Invalid end date');
+    whereClause += ` AND t.date < ? AND (${LOCAL_DATE_EXPR_T}) <= ?`;
+    params.push(shiftYmdDays(to, 3), to);
   }
 
   return { whereClause, params };
@@ -225,26 +230,31 @@ export async function getTransactionsCount(
   await ensureTransactionsSchema(db);
   const { whereClause, params } = buildTransactionsWhereClause(filters);
   const row = await db.getFirstAsync<{ count: number }>(
-    `SELECT COUNT(*) as count FROM transactions t ${whereClause}`,
+    `SELECT COUNT(*) as count FROM transactions t ${params.length ? whereClause : ''}`,
     params
   );
   return row?.count ?? 0;
 }
 
+export type TransactionCursor = Pick<Transaction, 'date' | 'id'>;
+
 export async function getTransactions(
-  filters?: TransactionFilters
+  filters?: TransactionFilters,
+  before?: TransactionCursor
 ): Promise<TransactionWithAccount[]> {
   const db = getDatabase();
   await ensureTransactionsSchema(db);
 
   const { whereClause, params } = buildTransactionsWhereClause(filters);
+  if (before) params.push(before.date, before.id);
   let query = `
     SELECT t.*, a.name as account_name, ta.name as to_account_name 
     FROM transactions t
     LEFT JOIN accounts a ON t.account_id = a.id
     LEFT JOIN accounts ta ON t.to_account_id = ta.id
     ${whereClause}
-    ORDER BY t.date DESC, t.rowid DESC
+    ${before ? 'AND (t.date, t.id) < (?, ?)' : ''}
+    ORDER BY t.date DESC, t.id DESC
   `;
 
   if (filters?.limit) {
@@ -454,6 +464,10 @@ export async function insertTransaction(
           data.receiptUri || null,
         ]
       );
+    }
+
+    if (source === 'SMS' && data.parsedTxId) {
+      await SmsDao.linkClarityTransaction(data.parsedTxId, id);
     }
 
     const mutationTimestamp = new Date().toISOString();
@@ -771,7 +785,11 @@ export async function bulkUpdateAccount(ids: string[], targetAccountId: string):
   }
 }
 
-const LOCAL_MONTH_EXPR = `CASE WHEN date LIKE '%T%' THEN SUBSTR(date(date, 'localtime'), 1, 7) ELSE SUBSTR(date, 1, 7) END`;
+const ACTIVITY_TOTALS = `
+  ROUND(COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount ELSE 0 END), 0), 2) as income,
+  ROUND(COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount ELSE 0 END), 0), 2) as expense,
+  ROUND(COALESCE(SUM(CASE WHEN t.type = 'transfer' THEN t.amount ELSE 0 END), 0), 2) as transfer,
+  COUNT(*) as count`;
 
 export interface DailyTransactionSummary {
   date: string; // YYYY-MM-DD
@@ -789,23 +807,20 @@ export async function getMonthlyDailyTotals(
   const db = getDatabase();
   await ensureTransactionsSchema(db);
 
-  const monthStr = month.toString().padStart(2, '0');
-  const datePrefix = `${year}-${monthStr}`;
-  const { whereClause, params } = buildTransactionsWhereClause(filters);
+  const { whereClause, params } = buildTransactionsWhereClause({
+    ...filters,
+    ...getMonthDateBounds(year, month),
+  });
 
   const rows = await db.getAllAsync<DailyTransactionSummary>(
     `SELECT
       (${LOCAL_DATE_EXPR_T}) as date,
-      COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount ELSE 0 END), 0) as income,
-      COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount ELSE 0 END), 0) as expense,
-      COALESCE(SUM(CASE WHEN t.type = 'transfer' THEN t.amount ELSE 0 END), 0) as transfer,
-      COUNT(*) as count
+      ${ACTIVITY_TOTALS}
      FROM transactions t
      ${whereClause}
-       AND (${LOCAL_MONTH_EXPR_T}) = ?
-     GROUP BY date
-     ORDER BY date ASC`,
-    [...params, datePrefix]
+     GROUP BY 1
+     ORDER BY 1 ASC`,
+    params
   );
 
   return rows;
@@ -825,10 +840,7 @@ export async function getDateRangeTotals(
     count: number;
   }>(
     `SELECT
-      COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount ELSE 0 END), 0) as income,
-      COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount ELSE 0 END), 0) as expense,
-      COALESCE(SUM(CASE WHEN t.type = 'transfer' THEN t.amount ELSE 0 END), 0) as transfer,
-      COUNT(*) as count
+      ${ACTIVITY_TOTALS}
      FROM transactions t
      ${whereClause}`,
     params
@@ -1192,7 +1204,7 @@ export async function mergeManualWithSmsTransaction(
 ): Promise<void> {
   const db = getDatabase();
   const existingTx = await getTransactionById(manualTxId);
-  if (!existingTx) return;
+  if (!existingTx) throw new Error('Transaction no longer available');
 
   const trimmedMerchant = existingTx.merchant?.trim() || '';
   const isGenericTransferLabel =
@@ -1217,7 +1229,7 @@ export async function mergeManualWithSmsTransaction(
   const params: string[] = [smsData.smsId, smsData.parsedTxId];
 
   if (smsData.date) {
-    if (!existingTx.date.includes('T')) {
+    if (existingTx.date.length === 10 && existingTx.date === getTransactionDay(smsData.date)) {
       sets.push('date = ?');
       params.push(smsData.date);
     }
@@ -1233,6 +1245,9 @@ export async function mergeManualWithSmsTransaction(
   }
 
   params.push(manualTxId);
-  await db.runAsync(`UPDATE transactions SET ${sets.join(', ')} WHERE id = ?`, params);
+  await runInSerializedTransaction(db, async () => {
+    await SmsDao.linkClarityTransaction(smsData.parsedTxId, manualTxId);
+    await db.runAsync(`UPDATE transactions SET ${sets.join(', ')} WHERE id = ?`, params);
+  });
 }
 
