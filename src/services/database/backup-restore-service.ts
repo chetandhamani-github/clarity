@@ -317,36 +317,32 @@ export async function restoreDatabaseFromSnapshot(payload: ClarityBackupPayload)
       DELETE FROM notifications;
     `);
 
-    try {
-      await db.execAsync(`
-        DELETE FROM bill_reminders;
-        DELETE FROM bills;
-        DELETE FROM subscriptions;
-        DELETE FROM reminders;
-        DELETE FROM splitwise_expense_splits;
-        DELETE FROM splitwise_expenses;
-        DELETE FROM splitwise_group_members;
-        DELETE FROM splitwise_settlements;
-        DELETE FROM splitwise_debts;
-        DELETE FROM splitwise_groups;
-        DELETE FROM splitwise_people;
-        DELETE FROM investment_holdings;
-        DELETE FROM smart_rules;
-        DELETE FROM merchant_category_rules;
-      `);
-    } catch {
-      // Ignore if some tables do not exist in older migrations
-    }
-
-    try {
-      await db.execAsync(`
-        DELETE FROM sms_review_queue;
-        DELETE FROM parsed_transactions;
-        DELETE FROM sms_patterns;
-        DELETE FROM sms_messages;
-      `);
-    } catch {
-      // Ignore if some tables do not exist in older migrations
+    const optionalTablesToClear = [
+      'bill_reminders',
+      'bills',
+      'subscriptions',
+      'reminders',
+      'splitwise_expense_splits',
+      'splitwise_expenses',
+      'splitwise_group_members',
+      'splitwise_settlements',
+      'splitwise_debts',
+      'splitwise_groups',
+      'splitwise_people',
+      'investment_holdings',
+      'smart_rules',
+      'merchant_category_rules',
+      'sms_review_queue',
+      'parsed_transactions',
+      'sms_patterns',
+      'sms_messages',
+    ];
+    for (const tableName of optionalTablesToClear) {
+      try {
+        await db.execAsync(`DELETE FROM ${tableName};`);
+      } catch {
+        // Skip only if table does not exist in an older schema
+      }
     }
 
     // 2. Insert Accounts
@@ -493,18 +489,38 @@ export async function restoreDatabaseFromSnapshot(payload: ClarityBackupPayload)
     // 7. Insert Budget Categories
     if (Array.isArray(data.budget_categories)) {
       for (const bc of data.budget_categories) {
-        await db.runAsync(
-          `INSERT INTO budget_categories (id, name, icon, budget_limit, bucket_type, sort_order)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-          [
-            bc.id,
-            bc.name,
-            bc.icon ?? 'category',
-            bc.budget_limit ?? bc.budgetLimit ?? 0,
-            bc.bucket_type ?? bc.bucketType,
-            bc.sort_order ?? bc.sortOrder ?? 0,
-          ]
-        );
+        const catKind =
+          bc.kind === 'income' || bc.kind === 'transfer' || bc.kind === 'expense'
+            ? bc.kind
+            : 'expense';
+        try {
+          await db.runAsync(
+            `INSERT INTO budget_categories (id, name, icon, budget_limit, bucket_type, sort_order, kind)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [
+              bc.id,
+              bc.name,
+              bc.icon ?? 'category',
+              bc.budget_limit ?? bc.budgetLimit ?? 0,
+              bc.bucket_type ?? bc.bucketType,
+              bc.sort_order ?? bc.sortOrder ?? 0,
+              catKind,
+            ]
+          );
+        } catch {
+          await db.runAsync(
+            `INSERT INTO budget_categories (id, name, icon, budget_limit, bucket_type, sort_order)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [
+              bc.id,
+              bc.name,
+              bc.icon ?? 'category',
+              bc.budget_limit ?? bc.budgetLimit ?? 0,
+              bc.bucket_type ?? bc.bucketType,
+              bc.sort_order ?? bc.sortOrder ?? 0,
+            ]
+          );
+        }
       }
     }
 
@@ -565,32 +581,62 @@ export async function restoreDatabaseFromSnapshot(payload: ClarityBackupPayload)
           let billSource = String(b.source ?? 'manual').toLowerCase();
           if (!['manual', 'sms', 'email', 'future_api'].includes(billSource)) billSource = 'manual';
 
-          await db.runAsync(
-            `INSERT INTO bills (id, title, provider, category, amount, min_amount, due_date, reminder_days, status, notes, is_recurring, frequency, last_paid_date, paid_transaction_id, payment_url, account_reference, source, sms_id, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              b.id,
-              b.title,
-              b.provider ?? '',
-              b.category ?? '',
-              b.amount,
-              b.min_amount ?? b.minAmount ?? null,
-              b.due_date ?? b.dueDate ?? getLocalTodayYmd(),
-              b.reminder_days ?? b.reminderDays ?? 3,
-              billStatus,
-              b.notes ?? '',
-              (b.is_recurring ?? b.isRecurring) ? 1 : 0,
-              billFreq,
-              b.last_paid_date ?? b.lastPaidDate ?? null,
-              b.paid_transaction_id ?? b.paidTransactionId ?? null,
-              b.payment_url ?? b.paymentUrl ?? null,
-              b.account_reference ?? b.accountReference ?? null,
-              billSource,
-              b.sms_id ?? b.smsId ?? null,
-              b.created_at ?? b.createdAt ?? new Date().toISOString(),
-              b.updated_at ?? b.updatedAt ?? b.created_at ?? new Date().toISOString(),
-            ]
-          );
+          try {
+            await db.runAsync(
+              `INSERT INTO bills (id, title, provider, category, amount, min_amount, due_date, reminder_days, status, notes, is_recurring, frequency, anchor_day, last_paid_date, paid_transaction_id, payment_url, account_reference, source, sms_id, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                b.id,
+                b.title,
+                b.provider ?? '',
+                b.category ?? '',
+                b.amount,
+                b.min_amount ?? b.minAmount ?? null,
+                b.due_date ?? b.dueDate ?? getLocalTodayYmd(),
+                b.reminder_days ?? b.reminderDays ?? 3,
+                billStatus,
+                b.notes ?? '',
+                (b.is_recurring ?? b.isRecurring) ? 1 : 0,
+                billFreq,
+                b.anchor_day ?? b.anchorDay ?? null,
+                b.last_paid_date ?? b.lastPaidDate ?? null,
+                b.paid_transaction_id ?? b.paidTransactionId ?? null,
+                b.payment_url ?? b.paymentUrl ?? null,
+                b.account_reference ?? b.accountReference ?? null,
+                billSource,
+                b.sms_id ?? b.smsId ?? null,
+                b.created_at ?? b.createdAt ?? new Date().toISOString(),
+                b.updated_at ?? b.updatedAt ?? b.created_at ?? new Date().toISOString(),
+              ]
+            );
+          } catch {
+            await db.runAsync(
+              `INSERT INTO bills (id, title, provider, category, amount, min_amount, due_date, reminder_days, status, notes, is_recurring, frequency, last_paid_date, paid_transaction_id, payment_url, account_reference, source, sms_id, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                b.id,
+                b.title,
+                b.provider ?? '',
+                b.category ?? '',
+                b.amount,
+                b.min_amount ?? b.minAmount ?? null,
+                b.due_date ?? b.dueDate ?? getLocalTodayYmd(),
+                b.reminder_days ?? b.reminderDays ?? 3,
+                billStatus,
+                b.notes ?? '',
+                (b.is_recurring ?? b.isRecurring) ? 1 : 0,
+                billFreq,
+                b.last_paid_date ?? b.lastPaidDate ?? null,
+                b.paid_transaction_id ?? b.paidTransactionId ?? null,
+                b.payment_url ?? b.paymentUrl ?? null,
+                b.account_reference ?? b.accountReference ?? null,
+                billSource,
+                b.sms_id ?? b.smsId ?? null,
+                b.created_at ?? b.createdAt ?? new Date().toISOString(),
+                b.updated_at ?? b.updatedAt ?? b.created_at ?? new Date().toISOString(),
+              ]
+            );
+          }
         } catch {
           // Ignore if table not present in current schema
         }
@@ -1102,121 +1148,125 @@ export async function restoreDatabaseFromSnapshot(payload: ClarityBackupPayload)
     }
 
     await db.execAsync('COMMIT');
-
-    // Reset reminder/alert deduplication state, cancel stale OS alarms, and resync restored bills & reminders
-    try {
-      const {
-        migrateLegacyBillRemindersToBills,
-        cleanupRedundantLegacyBillReminders,
-      } = await import('./migrations');
-      await migrateLegacyBillRemindersToBills(db);
-      await cleanupRedundantLegacyBillReminders(db);
-
-      const { canonicalizeLegacyCategories } = await import('./category-migration');
-      await canonicalizeLegacyCategories(db, { seedMissing: false });
-
-      const { BillsRepository } = await import('@/modules/bills/database/bills.repository');
-      BillsRepository.resetSchemaCache();
-
-      const { RemindersRepository } = await import('@/modules/reminders/database/reminders.repository');
-      RemindersRepository.resetSchemaCache();
-
-      const { resetBillReminderCheckCooldown } = await import('@/services/notifications/alert-engine');
-      resetBillReminderCheckCooldown();
-
-      const { BillAlertEngine } = await import('@/services/notifications/bill-alert-engine');
-      await BillAlertEngine.cancelAllNativeBillReminders();
-
-      const { ReminderScheduler } = await import('@/modules/reminders/services/ReminderScheduler');
-      await ReminderScheduler.syncAll();
-
-      DeviceEventEmitter.emit('billsUpdated');
-      DeviceEventEmitter.emit('remindersUpdated');
-      DeviceEventEmitter.emit('notificationsUpdated');
-    } catch {
-      // Ignore post-restore notification sync failures in constrained environments
-    }
-
-    // 20. Restore Preferences into App Store
-    if (data.preferences) {
-      try {
-        const store = useAppStore.getState();
-        if (data.preferences.theme) store.setTheme(data.preferences.theme);
-        if (data.preferences.currency) store.setCurrency(data.preferences.currency);
-        if (typeof data.preferences.biometricEnabled === 'boolean') {
-          store.setBiometricEnabled(data.preferences.biometricEnabled);
-        }
-        if (data.preferences.timeoutSetting) {
-          store.setTimeoutSetting(data.preferences.timeoutSetting);
-        }
-        if (typeof data.preferences.hideBalances === 'boolean') {
-          store.setHideBalances(data.preferences.hideBalances);
-        }
-        if (typeof data.preferences.paydayDayOfMonth === 'number') {
-          store.setPaydayDayOfMonth(data.preferences.paydayDayOfMonth);
-        }
-        if (typeof data.preferences.safetyBufferAmount === 'number') {
-          store.setSafetyBufferAmount(data.preferences.safetyBufferAmount);
-        }
-        if (typeof data.preferences.defaultReminderTime === 'string') {
-          store.setDefaultReminderTime(data.preferences.defaultReminderTime);
-        }
-        if (typeof data.preferences.dailyPulseEnabled === 'boolean') {
-          store.setDailyPulseEnabled(data.preferences.dailyPulseEnabled);
-        }
-        if (typeof data.preferences.dailyPulseTime === 'string') {
-          store.setDailyPulseTime(data.preferences.dailyPulseTime);
-        }
-        if (typeof data.preferences.billRemindersEnabled === 'boolean') {
-          store.setBillRemindersEnabled(data.preferences.billRemindersEnabled);
-        }
-        if (typeof data.preferences.cardDueAlertsEnabled === 'boolean') {
-          store.setCardDueAlertsEnabled(data.preferences.cardDueAlertsEnabled);
-        }
-        if (typeof data.preferences.budgetAlertsEnabled === 'boolean') {
-          store.setBudgetAlertsEnabled(data.preferences.budgetAlertsEnabled);
-        }
-        if (typeof data.preferences.goalRemindersEnabled === 'boolean') {
-          store.setGoalRemindersEnabled(data.preferences.goalRemindersEnabled);
-        }
-      } catch {
-        // Ignore store update failure in testing/headless mode
-      }
-    }
-
-    // 21. Restore SMS sync timestamp in MMKV to latest SMS timestamp
-    try {
-      if (Array.isArray(data.sms_messages) && data.sms_messages.length > 0) {
-        let maxDate = 0;
-        for (const msg of data.sms_messages) {
-          const dateVal = Number(msg.date);
-          if (Number.isFinite(dateVal) && dateVal > maxDate) {
-            maxDate = dateVal;
-          }
-        }
-        if (maxDate > 0) {
-          mmkv.set('clarity_last_sms_sync_timestamp', maxDate.toString());
-        }
-      }
-    } catch {
-      // Ignore MMKV error in testing
-    }
-    // 22. Restore anonymous user continuity across backup restores (if present)
-    if (typeof payload.anonymousUserId === 'string' && payload.anonymousUserId.trim().length > 0) {
-      try {
-        setAnonymousUserId(payload.anonymousUserId);
-      } catch {
-        // Ignore identity persistence error in testing
-      }
-    }
   } catch (error) {
-    await db.execAsync('ROLLBACK');
+    try {
+      await db.execAsync('ROLLBACK');
+    } catch {
+      // Ignore rollback error if transaction was already closed
+    }
     throw error;
   } finally {
     try {
       await db.execAsync('PRAGMA foreign_keys = ON;');
     } catch {
       // Ignore cleanup error
+    }
+  }
+
+  // Post-commit sync (kept outside the DB transaction try/catch so errors never trigger a bogus ROLLBACK)
+  try {
+    const {
+      migrateLegacyBillRemindersToBills,
+      cleanupRedundantLegacyBillReminders,
+    } = await import('./migrations');
+    await migrateLegacyBillRemindersToBills(db);
+    await cleanupRedundantLegacyBillReminders(db);
+
+    const { canonicalizeLegacyCategories } = await import('./category-migration');
+    await canonicalizeLegacyCategories(db, { seedMissing: false });
+
+    const { BillsRepository } = await import('@/modules/bills/database/bills.repository');
+    BillsRepository.resetSchemaCache();
+
+    const { RemindersRepository } = await import('@/modules/reminders/database/reminders.repository');
+    RemindersRepository.resetSchemaCache();
+
+    const { resetBillReminderCheckCooldown } = await import('@/services/notifications/alert-engine');
+    resetBillReminderCheckCooldown();
+
+    const { BillAlertEngine } = await import('@/services/notifications/bill-alert-engine');
+    await BillAlertEngine.cancelAllNativeBillReminders();
+
+    const { ReminderScheduler } = await import('@/modules/reminders/services/ReminderScheduler');
+    await ReminderScheduler.syncAll();
+
+    DeviceEventEmitter.emit('billsUpdated');
+    DeviceEventEmitter.emit('remindersUpdated');
+    DeviceEventEmitter.emit('notificationsUpdated');
+  } catch {
+    // Ignore post-restore notification sync failures in constrained environments
+  }
+
+  // 20. Restore Preferences into App Store
+  if (data.preferences) {
+    try {
+      const store = useAppStore.getState();
+      if (data.preferences.theme) store.setTheme(data.preferences.theme);
+      if (data.preferences.currency) store.setCurrency(data.preferences.currency);
+      if (typeof data.preferences.biometricEnabled === 'boolean') {
+        store.setBiometricEnabled(data.preferences.biometricEnabled);
+      }
+      if (data.preferences.timeoutSetting) {
+        store.setTimeoutSetting(data.preferences.timeoutSetting);
+      }
+      if (typeof data.preferences.hideBalances === 'boolean') {
+        store.setHideBalances(data.preferences.hideBalances);
+      }
+      if (typeof data.preferences.paydayDayOfMonth === 'number') {
+        store.setPaydayDayOfMonth(data.preferences.paydayDayOfMonth);
+      }
+      if (typeof data.preferences.safetyBufferAmount === 'number') {
+        store.setSafetyBufferAmount(data.preferences.safetyBufferAmount);
+      }
+      if (typeof data.preferences.defaultReminderTime === 'string') {
+        store.setDefaultReminderTime(data.preferences.defaultReminderTime);
+      }
+      if (typeof data.preferences.dailyPulseEnabled === 'boolean') {
+        store.setDailyPulseEnabled(data.preferences.dailyPulseEnabled);
+      }
+      if (typeof data.preferences.dailyPulseTime === 'string') {
+        store.setDailyPulseTime(data.preferences.dailyPulseTime);
+      }
+      if (typeof data.preferences.billRemindersEnabled === 'boolean') {
+        store.setBillRemindersEnabled(data.preferences.billRemindersEnabled);
+      }
+      if (typeof data.preferences.cardDueAlertsEnabled === 'boolean') {
+        store.setCardDueAlertsEnabled(data.preferences.cardDueAlertsEnabled);
+      }
+      if (typeof data.preferences.budgetAlertsEnabled === 'boolean') {
+        store.setBudgetAlertsEnabled(data.preferences.budgetAlertsEnabled);
+      }
+      if (typeof data.preferences.goalRemindersEnabled === 'boolean') {
+        store.setGoalRemindersEnabled(data.preferences.goalRemindersEnabled);
+      }
+    } catch {
+      // Ignore store update failure in testing/headless mode
+    }
+  }
+
+  // 21. Restore SMS sync timestamp in MMKV to latest SMS timestamp
+  try {
+    if (Array.isArray(data.sms_messages) && data.sms_messages.length > 0) {
+      let maxDate = 0;
+      for (const msg of data.sms_messages) {
+        const dateVal = Number(msg.date);
+        if (Number.isFinite(dateVal) && dateVal > maxDate) {
+          maxDate = dateVal;
+        }
+      }
+      if (maxDate > 0) {
+        mmkv.set('clarity_last_sms_sync_timestamp', maxDate.toString());
+      }
+    }
+  } catch {
+    // Ignore MMKV error in testing
+  }
+  // 22. Restore anonymous user continuity across backup restores (if present)
+  if (typeof payload.anonymousUserId === 'string' && payload.anonymousUserId.trim().length > 0) {
+    try {
+      setAnonymousUserId(payload.anonymousUserId);
+    } catch {
+      // Ignore identity persistence error in testing
     }
   }
 }

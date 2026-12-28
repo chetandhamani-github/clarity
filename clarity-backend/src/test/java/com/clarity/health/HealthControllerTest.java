@@ -8,6 +8,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @WebMvcTest(HealthController.class)
@@ -23,5 +24,21 @@ class HealthControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("UP"))
                 .andExpect(jsonPath("$.service").value("clarity-backend"));
+    }
+
+    @Test
+    @DisplayName("GET /test should return 200 with status UP and service clarity-backend")
+    void shouldReturnOkForTestWakeUpEndpoint() throws Exception {
+        mockMvc.perform(get("/test"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"))
+                .andExpect(jsonPath("$.service").value("clarity-backend"));
+    }
+
+    @Test
+    @DisplayName("HEAD /test should return 200 for cron wake-up checks")
+    void shouldReturnOkForHeadTestWakeUpEndpoint() throws Exception {
+        mockMvc.perform(head("/test"))
+                .andExpect(status().isOk());
     }
 }

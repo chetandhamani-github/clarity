@@ -343,8 +343,12 @@ export class BillService {
       }
     }
 
-    // 4. If high-confidence match found, update existing bill
-    if (bestCandidate && highestScore >= 50) {
+    // 4. If high-confidence match found (and compatible account reference), update existing bill
+    const extractedRef = (extracted.accountReference || '').replace(/\s+/g, '').toLowerCase();
+    const candidateRef = (bestCandidate?.account_reference || '').replace(/\s+/g, '').toLowerCase();
+    const incompatibleRef = Boolean(extractedRef && candidateRef && extractedRef !== candidateRef);
+
+    if (bestCandidate && highestScore >= 50 && !incompatibleRef) {
       if (bestCandidate.status === 'dismissed') {
         if (!bestCandidate.sms_id && extracted.smsId) {
           await BillsRepository.updateBill(bestCandidate.id, { smsId: extracted.smsId });
@@ -392,17 +396,16 @@ export class BillService {
       return { bill: updated!, isNew: false };
     }
 
-    // 5. If brand new bill, check if an existing expense transaction already paid it
+    // 5. If brand new bill, check if an existing expense transaction matching provider already paid it
     const trimmedProvider = extracted.provider.trim();
-    const providerPattern = trimmedProvider.length >= 2 ? `%${trimmedProvider}%` : '__NO_MATCH__';
-    const categoryPattern =
-      extracted.category && extracted.category !== 'other' ? `%${extracted.category}%` : '__NO_MATCH__';
+    const escapeLike = (s: string) => s.replace(/[\\%_]/g, '\\$&');
+    const providerPattern =
+      trimmedProvider.length >= 2 ? `%${escapeLike(trimmedProvider.toLowerCase())}%` : '__NO_MATCH__';
     const matchedPayment = await db.getFirstAsync<{ id: string; date: string }>(
       `SELECT id, date FROM transactions 
        WHERE (
-           merchant LIKE ?
-           OR category LIKE ?
-           OR (LENGTH(TRIM(merchant)) >= 2 AND ? != '' AND LOWER(?) LIKE '%' || LOWER(TRIM(merchant)) || '%')
+           LOWER(merchant) LIKE ? ESCAPE '\\'
+           OR (LENGTH(TRIM(merchant)) >= 3 AND ? != '' AND LOWER(?) LIKE '%' || LOWER(TRIM(merchant)) || '%')
          ) 
          AND ABS(amount - ?) <= ? 
          AND type = 'expense'
@@ -410,9 +413,8 @@ export class BillService {
        LIMIT 1`,
       [
         providerPattern,
-        categoryPattern,
         trimmedProvider,
-        trimmedProvider,
+        trimmedProvider.toLowerCase(),
         extracted.amount,
         Math.max(2, extracted.amount * 0.03),
         minRange,
@@ -519,7 +521,7 @@ export class BillService {
       const cleanProvider = (r.provider || r.title).toLowerCase().replace(/[^a-z0-9]/g, ' ').trim();
       const rawProviderTokens = cleanProvider.split(/\s+/).filter((t) => t.length >= 3);
       const filteredTokens = rawProviderTokens.filter((t) => !noiseWords.has(t));
-      const providerTokens = filteredTokens.length > 0 ? filteredTokens : rawProviderTokens;
+      const providerTokens = filteredTokens;
       const cleanRef = r.account_reference
         ? r.account_reference.toLowerCase().replace(/[^a-z0-9]/g, '')
         : '';

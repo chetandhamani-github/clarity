@@ -4,8 +4,11 @@ import com.clarity.auth.dto.AuthResponse;
 import com.clarity.auth.dto.GoogleAuthRequest;
 import com.clarity.auth.dto.UserDTO;
 import com.clarity.auth.entity.User;
+import com.clarity.auth.entity.UserSession;
 import com.clarity.auth.repository.UserRepository;
+import com.clarity.auth.repository.UserSessionRepository;
 import com.clarity.auth.service.AuthServiceImpl;
+import com.clarity.auth.service.SessionTokenHasher;
 import com.clarity.device.entity.Device;
 import com.clarity.device.repository.DeviceRepository;
 import com.clarity.exception.ApiException;
@@ -242,5 +245,59 @@ class AuthServiceImplTest {
         assertThat(primaryDevice.getUserId()).isEqualTo(userId);
         assertThat(primaryDevice.getAnonymousUserId()).isEqualTo("anon-user-1234");
         assertThat(otherDevice.getUserId()).isEqualTo(userId);
+    }
+
+    @Test
+    @DisplayName("user_sessions stores SHA-256 token hash, authenticates active session, rejects expired, and revokes on logout")
+    @SuppressWarnings("unchecked")
+    void shouldManageHashedUserSessionsAcrossAuthLookupAndLogout() {
+        UserSessionRepository sessionRepo = mock(UserSessionRepository.class);
+        ObjectProvider<UserSessionRepository> sessionProvider = mock(ObjectProvider.class);
+        when(sessionProvider.getIfAvailable()).thenReturn(sessionRepo);
+
+        AuthServiceImpl sessionService = new AuthServiceImpl(
+                userRepository, null, sessionProvider, restTemplate, true, "");
+
+        when(userRepository.findByEmail("alice@gmail.com")).thenReturn(Optional.of(existingUser));
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(userRepository.findById(existingUser.getId())).thenReturn(Optional.of(existingUser));
+
+        java.util.concurrent.atomic.AtomicReference<UserSession> savedRef = new java.util.concurrent.atomic.AtomicReference<>();
+        when(sessionRepo.save(any(UserSession.class))).thenAnswer(inv -> {
+            UserSession s = inv.getArgument(0);
+            savedRef.set(s);
+            return s;
+        });
+
+        AuthResponse response = sessionService.authenticateWithGoogle(
+                GoogleAuthRequest.builder().email("alice@gmail.com").name("Alice").build(),
+                "inst-device-1",
+                null
+        );
+
+        String rawToken = response.getToken();
+        String expectedHash = SessionTokenHasher.sha256Hex(rawToken);
+        UserSession storedSession = savedRef.get();
+        assertThat(storedSession).isNotNull();
+        assertThat(storedSession.getTokenHash()).isEqualTo(expectedHash).isNotEqualTo(rawToken);
+        assertThat(storedSession.getInstallationId()).isEqualTo("inst-device-1");
+        assertThat(storedSession.getExpiresAt()).isAfter(Instant.now());
+
+        when(sessionRepo.findByTokenHashAndRevokedAtIsNullAndExpiresAtAfter(eq(expectedHash), any(Instant.class)))
+                .thenReturn(Optional.of(storedSession));
+        assertThat(sessionService.getCurrentUser("Bearer " + rawToken).getEmail()).isEqualTo("alice@gmail.com");
+
+        // Expired/revoked session fails lookup and falls back to legacy token check (which misses)
+        when(sessionRepo.findByTokenHashAndRevokedAtIsNullAndExpiresAtAfter(eq(expectedHash), any(Instant.class)))
+                .thenReturn(Optional.empty());
+        when(userRepository.findByAuthToken(rawToken)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> sessionService.getCurrentUser("Bearer " + rawToken))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("Invalid or expired session token");
+
+        // Logout revokes the session hash
+        when(sessionRepo.findByTokenHash(expectedHash)).thenReturn(Optional.of(storedSession));
+        sessionService.logout("Bearer " + rawToken);
+        assertThat(storedSession.getRevokedAt()).isNotNull();
     }
 }

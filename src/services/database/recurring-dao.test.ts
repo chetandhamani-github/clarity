@@ -20,6 +20,9 @@ jest.mock('./account-dao', () => ({
 
 jest.mock('./transaction-dao', () => ({
   insertTransaction: jest.fn(),
+  localDayExpression: jest.fn(
+    (col: string) => `CASE WHEN length(${col}) = 10 THEN ${col} ELSE date(${col}, 'localtime') END`
+  ),
 }));
 
 jest.mock('./notification-dao', () => ({

@@ -142,7 +142,9 @@ export const useAuthStore = create<AuthState>((set) => ({
   signOut: async () => {
     set({ isLoading: true });
     try {
-      await logoutApi();
+      await logoutApi().catch(() => {
+        // Always wipe local credentials even when offline or server logout fails
+      });
       try {
         await GoogleSignin.signOut();
       } catch {
@@ -155,7 +157,8 @@ export const useAuthStore = create<AuthState>((set) => ({
       apiClient.setAuthToken(null);
       set({ user: null, token: null, isAuthenticated: false, isLoading: false, error: null });
     } catch {
-      set({ isLoading: false });
+      apiClient.setAuthToken(null);
+      set({ user: null, token: null, isAuthenticated: false, isLoading: false, error: null });
     }
   },
 }));

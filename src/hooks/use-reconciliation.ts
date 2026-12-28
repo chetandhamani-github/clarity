@@ -31,6 +31,8 @@ export function useCreateAdjustmentEntry() {
       queryClient.invalidateQueries({ queryKey: ['reconciliation', variables.accountId] });
       queryClient.invalidateQueries({ queryKey: ['transactions'] });
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
+      queryClient.invalidateQueries({ queryKey: ['categorySpending'] });
+      queryClient.invalidateQueries({ queryKey: ['safeToSpend'] });
       invalidateAnalyticsAndHealthQueries(queryClient);
       queueAutoBackup('create-adjustment-entry');
     },

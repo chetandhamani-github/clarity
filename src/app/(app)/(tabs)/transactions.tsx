@@ -34,7 +34,7 @@ import {
 } from '@/hooks/use-transactions';
 import { useAccounts } from '@/hooks/use-accounts';
 import { useCategories } from '@/hooks/use-budget';
-import { formatCurrency, formatDate, parseDateSafely } from '@/utils/format';
+import { formatCurrencyPrivacy, formatDate, parseDateSafely } from '@/utils/format';
 import { useLocalToday } from '@/hooks/use-local-today';
 import {
   CalendarDateRange,
@@ -1314,7 +1314,7 @@ export default function TransactionsScreen({
                     <View style={styles.flex1}>
                       <Text style={[styles.bulkOptionText, { color: colors.onSurface }]}>{acc.name}</Text>
                       <Text style={[styles.bulkOptionSubtext, { color: colors.onSurfaceVariant }]}>
-                        {formatCurrency(acc.balance)}
+                        {formatCurrencyPrivacy(acc.balance, false, hideBalances)}
                       </Text>
                     </View>
                   </TouchableOpacity>

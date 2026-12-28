@@ -3,6 +3,7 @@ import { getDatabase } from './index';
 import {
   findManualMatch,
   insertTransaction,
+  insertTransactionsBatch,
   mergeManualWithSmsTransaction,
   updateTransaction,
 } from './transaction-dao';
@@ -330,6 +331,112 @@ describe('transaction-dao transfers and concurrency', () => {
     );
     expect(mockDb.execAsync).not.toHaveBeenCalledWith(
       expect.stringMatching(/UPDATE transactions\s+SET date =/)
+    );
+  });
+
+  it('normalizes legacy category aliases and enforces Transfer category on insert', async () => {
+    (getAccountById as jest.Mock).mockImplementation(async (id: string) => ({
+      id,
+      name: id,
+      type: 'savings',
+      balance: 5000,
+    }));
+
+    const expense = await insertTransaction({
+      accountId: 'acc-1',
+      amount: 300,
+      type: 'expense',
+      merchant: 'Cafe',
+      category: 'Dining',
+      date: '2026-12-28',
+      isRecurring: false,
+      note: '',
+    });
+    expect(expense.category).toBe('Food & Dining');
+
+    const transfer = await insertTransaction({
+      accountId: 'acc-1',
+      toAccountId: 'acc-2',
+      amount: 1000,
+      type: 'transfer',
+      merchant: 'Loan disbursement',
+      category: 'Salary',
+      date: '2026-12-28',
+      isRecurring: false,
+      note: '',
+    });
+    expect(transfer.category).toBe('Transfer');
+  });
+
+  it('inserts batches atomically and rejects invalid rows before applying any account deltas', async () => {
+    (getAccountById as jest.Mock).mockResolvedValue({
+      id: 'acc-1',
+      name: 'HDFC',
+      type: 'savings',
+      balance: 5000,
+    });
+
+    const created = await insertTransactionsBatch([
+      {
+        accountId: 'acc-1',
+        amount: 200,
+        type: 'expense',
+        merchant: 'Swiggy',
+        category: 'Dining',
+        date: '2026-12-28',
+        isRecurring: false,
+        note: '',
+      },
+      {
+        accountId: 'acc-1',
+        amount: 1000,
+        type: 'income',
+        merchant: 'Refund',
+        category: 'Refunds',
+        date: '2026-12-28',
+        isRecurring: false,
+        note: '',
+      },
+    ]);
+
+    expect(created).toHaveLength(2);
+    expect(mockDb.withTransactionAsync).toHaveBeenCalledTimes(1);
+    expect(mockDb.runAsync).toHaveBeenCalledWith(
+      'UPDATE accounts SET balance = ROUND(COALESCE(balance, 0) + ?, 2), updated_at = ? WHERE id = ?',
+      [800, expect.any(String), 'acc-1']
+    );
+
+    mockDb.runAsync.mockClear();
+    mockDb.withTransactionAsync.mockClear();
+
+    await expect(
+      insertTransactionsBatch([
+        {
+          accountId: 'acc-1',
+          amount: 100,
+          type: 'expense',
+          merchant: 'Valid',
+          category: 'Food',
+          date: '2026-12-28',
+          isRecurring: false,
+          note: '',
+        },
+        {
+          accountId: 'acc-1',
+          amount: -50,
+          type: 'expense',
+          merchant: 'Invalid',
+          category: 'Food',
+          date: '2026-12-28',
+          isRecurring: false,
+          note: '',
+        },
+      ])
+    ).rejects.toThrow();
+
+    expect(mockDb.runAsync).not.toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE accounts'),
+      expect.anything()
     );
   });
 });

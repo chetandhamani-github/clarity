@@ -4,7 +4,7 @@ import { ThemeColors, typography, useTheme } from '@/theme';
 import { formatCurrencyWhole, getCurrencySymbol } from '@/utils/format';
 import { MaterialIcons } from '@expo/vector-icons';
 import Slider from '@react-native-community/slider';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { StyleSheet, TextInput, TouchableOpacity, View, Platform } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-aware-scroll-view';
@@ -16,7 +16,20 @@ export default function BudgetSetupScreen() {
   const router = useRouter();
   const insets = useSafeInsets();
 
-  const { plan, isLoading } = useBudgetPlan();
+  const params = useLocalSearchParams<{ month?: string; year?: string }>();
+  const nowRef = new Date();
+  const parsedMonth = params.month ? parseInt(params.month, 10) : NaN;
+  const parsedYear = params.year ? parseInt(params.year, 10) : NaN;
+  const targetMonth =
+    Number.isInteger(parsedMonth) && parsedMonth >= 1 && parsedMonth <= 12
+      ? parsedMonth
+      : nowRef.getMonth() + 1;
+  const targetYear =
+    Number.isInteger(parsedYear) && parsedYear >= 2000 && parsedYear <= 2100
+      ? parsedYear
+      : nowRef.getFullYear();
+
+  const { plan, isLoading } = useBudgetPlan(targetMonth, targetYear);
   const { mutate: updatePlan, isPending } = useUpdateBudgetPlan();
   const { showToast } = useToast();
 
@@ -55,15 +68,14 @@ export default function BudgetSetupScreen() {
       return;
     }
 
-    const now = new Date();
     updatePlan(
       {
         monthlyIncome: parsedIncome,
         needsPercent: needsNum,
         wantsPercent: wantsNum,
         savingsPercent: savingsNum,
-        month: now.getMonth() + 1,
-        year: now.getFullYear(),
+        month: targetMonth,
+        year: targetYear,
       },
       {
         onSuccess: () => {

@@ -15,7 +15,8 @@ export const CREATE_SPLITWISE_PEOPLE_TABLE_SQL = `
     email TEXT,
     phone TEXT,
     notes TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT
   );
 `;
 
@@ -29,6 +30,7 @@ export const CREATE_SPLITWISE_DEBTS_TABLE_SQL = `
     friend_email TEXT,
     group_id TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT,
     FOREIGN KEY (person_id) REFERENCES splitwise_people(id) ON DELETE CASCADE,
     FOREIGN KEY (group_id) REFERENCES splitwise_groups(id) ON DELETE SET NULL
   );
@@ -44,6 +46,7 @@ export const CREATE_SPLITWISE_SETTLEMENTS_TABLE_SQL = `
     friend_email TEXT,
     group_id TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT,
     FOREIGN KEY (person_id) REFERENCES splitwise_people(id) ON DELETE CASCADE,
     FOREIGN KEY (group_id) REFERENCES splitwise_groups(id) ON DELETE SET NULL
   );

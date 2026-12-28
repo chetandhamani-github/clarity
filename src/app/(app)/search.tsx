@@ -19,7 +19,6 @@ import {
   SectionHeaderItem,
   TransactionRowItem,
   buildFlatTransactionListItems,
-  getTransactionListItemLayout,
   getTransactionListStyles,
 } from '@/components/transactions/VirtualizedTransactionRows';
 
@@ -222,7 +221,6 @@ export default function SearchScreen() {
           style={styles.resultsContainer}
           data={flatListItems}
           keyExtractor={keyExtractor}
-          getItemLayout={getTransactionListItemLayout}
           renderItem={renderItem}
           ListHeaderComponent={renderListHeader}
           ListEmptyComponent={renderListEmpty}

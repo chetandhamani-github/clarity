@@ -1,7 +1,18 @@
+import { normalizeCategoryName } from '@/constants/categories';
 import { getActiveSmartRules, incrementRuleMatch } from '../database/smart-rules-dao';
 import { getDatabase } from '../database/index';
 import { setTransactionTags, getTagsForTransaction } from '../database/tag-dao';
 import type { SmartRule, RuleCondition, RuleTrigger } from '@/types';
+
+function safeRegexTest(pattern: string, input: string): boolean {
+  if (!pattern || pattern.length > 100) return false;
+  if (/(\+|\*|\{\d+,?\d*\})\s*\)\s*(\+|\*|\{)/.test(pattern)) return false;
+  try {
+    return new RegExp(pattern, 'i').test(input.slice(0, 500));
+  } catch {
+    return false;
+  }
+}
 
 export interface EvaluatedRuleResult {
   category?: string;
@@ -32,11 +43,7 @@ export function matchesCondition(
       if (condition.operator === 'equals') return merchant === val;
       if (condition.operator === 'starts_with') return merchant.startsWith(val);
       if (condition.operator === 'regex') {
-        try {
-          return new RegExp(val, 'i').test(tx.merchant || '');
-        } catch {
-          return false;
-        }
+        return safeRegexTest(val, tx.merchant || '');
       }
       return false;
     }
@@ -79,11 +86,7 @@ export function matchesCondition(
       if (condition.operator === 'contains') return note.includes(val);
       if (condition.operator === 'equals') return note === val;
       if (condition.operator === 'regex') {
-        try {
-          return new RegExp(val, 'i').test(tx.note || '');
-        } catch {
-          return false;
-        }
+        return safeRegexTest(val, tx.note || '');
       }
       return false;
     }
@@ -204,13 +207,14 @@ export async function applyRuleToExistingTransactions(rule: SmartRule): Promise<
   const db = getDatabase();
   const rows = await db.getAllAsync<{
     id: string;
+    type: string;
     merchant: string;
     amount: number;
     category: string;
     account_id: string;
     note: string;
     source: string;
-  }>('SELECT id, merchant, amount, category, account_id, note, source FROM transactions');
+  }>('SELECT id, type, merchant, amount, category, account_id, note, source FROM transactions');
 
   let matchCount = 0;
 
@@ -236,15 +240,19 @@ export async function applyRuleToExistingTransactions(rule: SmartRule): Promise<
       const tagsToAdd: string[] = [];
 
       for (const action of rule.actions) {
-        if (action.type === 'set_category' && action.value) {
-          updatedCategory = action.value;
+        if (action.type === 'set_category' && action.value && row.type !== 'transfer') {
+          const txKind = row.type === 'income' ? 'income' : 'expense';
+          updatedCategory = normalizeCategoryName(action.value, txKind);
         } else if (action.type === 'add_tag' && action.value) {
           const tagName = action.value.startsWith('#') ? action.value : `#${action.value}`;
           tagsToAdd.push(tagName);
         } else if (action.type === 'set_note' && action.value) {
           updatedNote = action.value;
         } else if (action.type === 'append_note' && action.value) {
-          updatedNote = updatedNote ? `${updatedNote} | ${action.value}` : action.value;
+          const parts = updatedNote ? updatedNote.split(' | ') : [];
+          if (!parts.includes(action.value)) {
+            updatedNote = updatedNote ? `${updatedNote} | ${action.value}` : action.value;
+          }
         }
       }
 

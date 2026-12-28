@@ -254,6 +254,10 @@ export class LocalCategorizerEngine {
     try {
       const { getAllMerchantRules } = await import('@/services/database/merchant-rule-dao');
       const dbRules = await getAllMerchantRules();
+      const dbPatterns = new Set(dbRules.map((r) => r.merchantPattern.toLowerCase()));
+      this.customRules = this.customRules.filter(
+        (rule) => typeof rule.pattern !== 'string' || !dbPatterns.has(rule.pattern.toLowerCase())
+      );
       for (const rule of dbRules) {
         this.addCustomRule(rule.merchantPattern, rule.category);
       }
@@ -266,6 +270,12 @@ export class LocalCategorizerEngine {
    * Add a custom rule to the categorizer.
    */
   public static addCustomRule(pattern: RegExp | string, category: string): void {
+    if (typeof pattern === 'string') {
+      const lower = pattern.toLowerCase();
+      this.customRules = this.customRules.filter(
+        (rule) => typeof rule.pattern !== 'string' || rule.pattern.toLowerCase() !== lower
+      );
+    }
     this.customRules.unshift({ pattern, category });
   }
 
@@ -305,7 +315,7 @@ export class LocalCategorizerEngine {
     if (classification === 'ATM_WITHDRAWAL' || merchantLower.includes('atm')) {
       return 'Cash & ATM';
     }
-    if (classification === 'EMI' || merchantLower.includes('loan')) {
+    if (txType !== 'income' && (classification === 'EMI' || merchantLower.includes('loan'))) {
       return 'Loans & EMI';
     }
 

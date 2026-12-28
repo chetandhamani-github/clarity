@@ -1,5 +1,6 @@
 package com.clarity.splitwise.dto;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -28,6 +29,7 @@ public class SplitExpenseDTO {
     private String receiptUrl;
     private String ownerEmail;
     private List<SplitExpenseSplitDTO> splits;
+    @JsonProperty("isDeleted")
     private boolean isDeleted;
     private String createdAt;
     private String updatedAt;

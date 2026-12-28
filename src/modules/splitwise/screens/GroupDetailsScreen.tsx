@@ -238,7 +238,7 @@ export function GroupDetailsScreen() {
                 TOTAL SPEND
               </Text>
               <Text style={[styles.statValue, { color: colors.onSurface }]} numberOfLines={1} adjustsFontSizeToFit>
-                {formatCurrencyPrivacy(totalSpend, hideBalances)}
+                {formatCurrencyPrivacy(totalSpend, false, hideBalances)}
               </Text>
             </View>
 
@@ -266,9 +266,9 @@ export function GroupDetailsScreen() {
                 adjustsFontSizeToFit
               >
                 {myBalance > 0.009
-                  ? `+${formatCurrencyPrivacy(myBalance, hideBalances)}`
+                  ? `+${formatCurrencyPrivacy(myBalance, false, hideBalances)}`
                   : myBalance < -0.009
-                    ? `-${formatCurrencyPrivacy(Math.abs(myBalance), hideBalances)}`
+                    ? `-${formatCurrencyPrivacy(Math.abs(myBalance), false, hideBalances)}`
                     : 'Settled'}
               </Text>
             </View>
@@ -415,7 +415,7 @@ export function GroupDetailsScreen() {
 
                         <View style={styles.expenseAmountCol}>
                           <Text style={[styles.expenseAmount, { color: colors.onSurface }]}>
-                            {formatCurrencyPrivacy(expense.amount, hideBalances)}
+                            {formatCurrencyPrivacy(expense.amount, false, hideBalances)}
                           </Text>
                           <Text style={[styles.expenseSplitType, { color: colors.primary }]}>
                             {expense.splitType} SPLIT
@@ -526,7 +526,7 @@ export function GroupDetailsScreen() {
                             </Text>
                           </View>
                           <Text style={[styles.simplifiedAmount, { color: colors.onSurface }]}>
-                            {formatCurrencyPrivacy(item.amount, hideBalances)}
+                            {formatCurrencyPrivacy(item.amount, false, hideBalances)}
                           </Text>
                         </View>
 
@@ -610,9 +610,9 @@ export function GroupDetailsScreen() {
                   const isNegative = m.netBalance < -0.009;
                   const statusColor = isPositive ? '#10b981' : isNegative ? '#ef4444' : colors.onSurfaceVariant;
                   const statusText = isPositive
-                    ? `gets back ${formatCurrencyPrivacy(m.netBalance, hideBalances)}`
+                    ? `gets back ${formatCurrencyPrivacy(m.netBalance, false, hideBalances)}`
                     : isNegative
-                      ? `owes ${formatCurrencyPrivacy(Math.abs(m.netBalance), hideBalances)}`
+                      ? `owes ${formatCurrencyPrivacy(Math.abs(m.netBalance), false, hideBalances)}`
                       : 'settled';
 
                   return (
@@ -631,7 +631,7 @@ export function GroupDetailsScreen() {
                           {m.person.id === 'current_user' ? 'You' : m.person.name}
                         </Text>
                         <Text style={[styles.memberTotalPaid, { color: colors.onSurfaceVariant }]}>
-                          Total paid: {formatCurrencyPrivacy(m.totalOwedToMe, hideBalances)}
+                          Net receivable: {formatCurrencyPrivacy(m.totalOwedToMe, false, hideBalances)}
                         </Text>
                       </View>
 

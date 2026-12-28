@@ -110,7 +110,7 @@ export function BillsScreen() {
               </View>
             </View>
             <Text style={[styles.summaryCardAmount, { color: colors.onSurface }]}>
-              {formatCurrencyPrivacy(summary.upcomingAmount, hideBalances)}
+              {formatCurrencyPrivacy(summary.upcomingAmount, false, hideBalances)}
             </Text>
             <Text style={[styles.summaryCardSubtext, { color: colors.onSurfaceVariant }]}>
               {summary.upcomingCount} {summary.upcomingCount === 1 ? 'bill' : 'bills'} due
@@ -149,7 +149,7 @@ export function BillsScreen() {
                 summary.overdueCount > 0 && styles.overdueText,
               ]}
             >
-              {formatCurrencyPrivacy(summary.overdueAmount, hideBalances)}
+              {formatCurrencyPrivacy(summary.overdueAmount, false, hideBalances)}
             </Text>
             <Text style={[styles.summaryCardSubtext, { color: colors.onSurfaceVariant }]}>
               {summary.overdueCount} {summary.overdueCount === 1 ? 'bill' : 'bills'} overdue
@@ -175,7 +175,7 @@ export function BillsScreen() {
               </View>
             </View>
             <Text style={[styles.summaryCardAmount, styles.paidAmount]}>
-              {formatCurrencyPrivacy(summary.paidThisMonthAmount, hideBalances)}
+              {formatCurrencyPrivacy(summary.paidThisMonthAmount, false, hideBalances)}
             </Text>
             <Text style={[styles.summaryCardSubtext, { color: colors.onSurfaceVariant }]}>
               {summary.paidCount} {summary.paidCount === 1 ? 'bill' : 'bills'} settled
@@ -205,7 +205,7 @@ export function BillsScreen() {
               numberOfLines={1}
               adjustsFontSizeToFit
             >
-              {formatCurrencyPrivacy(summary.monthlySubscriptionSpend, hideBalances)}
+              {formatCurrencyPrivacy(summary.monthlySubscriptionSpend, false, hideBalances)}
               <Text style={[styles.monthUnit, { color: colors.onSurfaceVariant }]}>/mo</Text>
             </Text>
             <Text style={[styles.summaryCardSubtext, { color: colors.onSurfaceVariant }]}>

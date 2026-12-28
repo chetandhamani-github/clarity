@@ -1,5 +1,6 @@
 import { typography, useTheme } from '@/theme';
-import { formatCurrency } from '@/utils/format';
+import { useAppStore } from '@/store/use-app-store';
+import { formatCurrencyPrivacy } from '@/utils/format';
 import { MaterialIcons } from '@expo/vector-icons';
 import { ActivityIndicator, StyleSheet, TouchableOpacity, View } from 'react-native';
 import { Text } from './Text';
@@ -21,6 +22,7 @@ export function DiscrepancyBanner({
   isAdjusting = false,
 }: DiscrepancyBannerProps) {
   const { colors } = useTheme();
+  const hideBalances = useAppStore((state) => state.hideBalances);
 
   const diffAbs = Math.abs(discrepancy);
   const ledgerBalance = currentBalance !== undefined ? currentBalance : calculatedBalance + discrepancy;
@@ -42,7 +44,7 @@ export function DiscrepancyBanner({
         <View style={styles.headerTextCol}>
           <Text style={[styles.title, { color: colors.onSurface }]}>Discrepancy Detected</Text>
           <Text style={[styles.subtitle, { color: colors.onSurfaceVariant }]}>
-            Mismatch of {formatCurrency(diffAbs)} between your bank statement ({formatCurrency(calculatedBalance)}) and account balance ({formatCurrency(ledgerBalance)}).
+            Mismatch of {formatCurrencyPrivacy(diffAbs, false, hideBalances)} between your bank statement ({formatCurrencyPrivacy(calculatedBalance, false, hideBalances)}) and account balance ({formatCurrencyPrivacy(ledgerBalance, false, hideBalances)}).
           </Text>
         </View>
       </View>

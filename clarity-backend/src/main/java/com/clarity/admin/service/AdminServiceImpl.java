@@ -13,15 +13,12 @@ import com.clarity.feature.entity.FeatureFlag;
 import com.clarity.feature.repository.FeatureFlagRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -32,28 +29,10 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class AdminServiceImpl implements AdminService {
 
-    @Value("${clarity.admin.secret-key:}")
-    private String adminSecretKey;
-
     private final AppConfigRepository appConfigRepository;
     private final FeatureFlagRepository featureFlagRepository;
     private final AnnouncementRepository announcementRepository;
     private final DeviceRepository deviceRepository;
-
-    @Override
-    public void validateAdminKey(String providedKey) {
-        if (adminSecretKey == null || adminSecretKey.trim().isEmpty()) {
-            throw new ApiException("Admin endpoints are disabled: ADMIN_SECRET_KEY is not configured", HttpStatus.SERVICE_UNAVAILABLE);
-        }
-        if (providedKey == null || providedKey.trim().isEmpty()) {
-            throw new ApiException("Invalid or missing X-Admin-Key header", HttpStatus.UNAUTHORIZED);
-        }
-        byte[] expected = adminSecretKey.trim().getBytes(StandardCharsets.UTF_8);
-        byte[] actual = providedKey.trim().getBytes(StandardCharsets.UTF_8);
-        if (!MessageDigest.isEqual(expected, actual)) {
-            throw new ApiException("Invalid or missing X-Admin-Key header", HttpStatus.UNAUTHORIZED);
-        }
-    }
 
     @Override
     @Transactional(readOnly = true)
@@ -200,7 +179,8 @@ public class AdminServiceImpl implements AdminService {
     @Override
     @Transactional(readOnly = true)
     public Page<Device> getDevices(int page, int size) {
-        return deviceRepository.findAllByOrderByLastSeenDesc(PageRequest.of(Math.max(0, page), Math.max(1, size)));
+        int safeSize = Math.min(100, Math.max(1, size));
+        return deviceRepository.findAllByOrderByLastSeenDesc(PageRequest.of(Math.max(0, page), safeSize));
     }
 
     @Override

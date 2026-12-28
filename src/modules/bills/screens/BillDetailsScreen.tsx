@@ -57,12 +57,16 @@ export function BillDetailsScreen() {
   const isPaid = bill.status === 'paid';
 
   const handlePayOnline = async () => {
-    if (bill.paymentUrl) {
-      try {
-        await Linking.openURL(bill.paymentUrl);
-      } catch {
-        showToast('Could not open payment link', 'error');
-      }
+    if (!bill.paymentUrl) return;
+    const trimmed = bill.paymentUrl.trim();
+    if (!/^(https:\/\/|upi:\/\/)/i.test(trimmed)) {
+      showToast('Unsupported payment link scheme', 'error');
+      return;
+    }
+    try {
+      await Linking.openURL(trimmed);
+    } catch {
+      showToast('Could not open payment link', 'error');
     }
   };
 
@@ -158,7 +162,7 @@ export function BillDetailsScreen() {
           ) : null}
 
           <Text style={[styles.heroAmount, { color: colors.onSurface }]} numberOfLines={1} adjustsFontSizeToFit>
-            {formatCurrencyPrivacy(bill.amount, hideBalances)}
+            {formatCurrencyPrivacy(bill.amount, false, hideBalances)}
           </Text>
 
           <View style={styles.heroBadgeRow}>
@@ -232,7 +236,7 @@ export function BillDetailsScreen() {
               <View style={styles.infoRow}>
                 <Text style={[styles.infoLabel, { color: colors.onSurfaceVariant }]}>Minimum Amount Due</Text>
                 <Text style={[styles.infoValue, { color: colors.onSurface }]}>
-                  {formatCurrencyPrivacy(bill.minAmount, hideBalances)}
+                  {formatCurrencyPrivacy(bill.minAmount, false, hideBalances)}
                 </Text>
               </View>
             </>

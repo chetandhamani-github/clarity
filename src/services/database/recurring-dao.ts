@@ -1,7 +1,7 @@
 import { DeviceEventEmitter } from 'react-native';
 import { getDatabase } from './index';
 import { getAccountById } from './account-dao';
-import { insertTransaction } from './transaction-dao';
+import { insertTransaction, localDayExpression } from './transaction-dao';
 import { insertNotification } from './notification-dao';
 import { evaluateTransactionBudgetAlerts } from '@/services/notifications/alert-engine';
 import { queueAutoBackup } from '@/services/cloud/google-drive-service';
@@ -249,17 +249,19 @@ export async function processDueRecurringTransactions(): Promise<number> {
           // Check if an SMS or manual transaction already captured this recurring charge for this cycle
           // Window: within 2 days of scheduled date, matching amount, account, recipient (for transfers), and merchant/category
           const cleanMerchant = (rt.merchant || '').toLowerCase().trim();
-          const hasMerchant = cleanMerchant.length > 0;
+          const hasMerchant = cleanMerchant.length >= 2;
+          const escapedMerchant = cleanMerchant.replace(/[\\%_]/g, '\\$&');
           const merchantFilter = hasMerchant
-            ? `(LOWER(merchant) LIKE ? OR ? LIKE '%' || LOWER(merchant) || '%')`
+            ? `(LOWER(merchant) LIKE ? ESCAPE '\\' OR (LENGTH(TRIM(merchant)) >= 2 AND ? LIKE '%' || REPLACE(REPLACE(REPLACE(LOWER(TRIM(merchant)), '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%' ESCAPE '\\'))`
             : `(category = ?)`;
           const merchantParams = hasMerchant
-            ? [`%${cleanMerchant}%`, cleanMerchant]
+            ? [`%${escapedMerchant}%`, escapedMerchant]
             : [rt.category];
           const transferRecipientFilter =
             rt.type === 'transfer' && rt.to_account_id ? 'AND to_account_id = ?' : '';
           const transferRecipientParams =
             rt.type === 'transfer' && rt.to_account_id ? [rt.to_account_id] : [];
+          const localDateExpr = localDayExpression('date');
 
           const existingTx = await db.getFirstAsync<{ id: string; is_recurring: number }>(
             `SELECT id, is_recurring FROM transactions
@@ -268,7 +270,7 @@ export async function processDueRecurringTransactions(): Promise<number> {
                AND type = ?
                ${transferRecipientFilter}
                AND (
-                 date(date) BETWEEN date(?, '-2 days') AND date(?, '+2 days')
+                 (${localDateExpr}) BETWEEN date(?, '-2 days') AND date(?, '+2 days')
                  OR date LIKE ?
                )
                AND ${merchantFilter}
@@ -291,17 +293,11 @@ export async function processDueRecurringTransactions(): Promise<number> {
                 existingTx.id,
               ]);
             }
-            if (trackedLiabilityDebt !== null) {
-              trackedLiabilityDebt = round2(Math.max(0, trackedLiabilityDebt - cycleAmount));
-            }
+            // existingTx already mutated toAccount.balance; do not double-subtract cycleAmount
             lastProcessed = currentDate;
             currentDate = calculateNextDate(currentDate, rt.frequency as RecurringFrequency, targetDay);
             count++;
             totalProcessed++;
-            if (trackedLiabilityDebt !== null && trackedLiabilityDebt <= 0.005) {
-              shouldAutoPause = true;
-              break;
-            }
             continue;
           }
 

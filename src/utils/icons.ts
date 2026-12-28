@@ -140,7 +140,11 @@ export function getBankBranding(bankOrInstitution?: string): BankBranding {
 
   const lower = bankOrInstitution.toLowerCase().trim();
   for (const [key, brand] of Object.entries(BANK_BRANDING_MAP)) {
-    if (lower.includes(key)) {
+    const matches =
+      key.length <= 3
+        ? new RegExp(`\\b${key}\\b`, 'i').test(lower)
+        : lower.includes(key);
+    if (matches) {
       return {
         name: bankOrInstitution,
         shortName: brand.shortName,
@@ -173,10 +177,13 @@ const BILLER_ICON_MAP: Record<string, { icon: IconName; color: string; bg: strin
   credit_card: { icon: 'credit-card', color: '#6366f1', bg: 'rgba(99, 102, 241, 0.15)' },
   electricity: { icon: 'flash-on', color: '#f59e0b', bg: 'rgba(245, 158, 11, 0.15)' },
   broadband: { icon: 'wifi', color: '#06b6d4', bg: 'rgba(6, 182, 212, 0.15)' },
+  internet: { icon: 'wifi', color: '#06b6d4', bg: 'rgba(6, 182, 212, 0.15)' },
   mobile_postpaid: { icon: 'smartphone', color: '#3b82f6', bg: 'rgba(59, 130, 246, 0.15)' },
+  mobile: { icon: 'smartphone', color: '#3b82f6', bg: 'rgba(59, 130, 246, 0.15)' },
   gas: { icon: 'local-gas-station', color: '#ea580c', bg: 'rgba(234, 88, 12, 0.15)' },
   water: { icon: 'water-drop', color: '#0284c7', bg: 'rgba(2, 132, 199, 0.15)' },
   loan_emi: { icon: 'account-balance', color: '#9333ea', bg: 'rgba(147, 51, 234, 0.15)' },
+  emi: { icon: 'account-balance', color: '#9333ea', bg: 'rgba(147, 51, 234, 0.15)' },
   dth: { icon: 'tv', color: '#ec4899', bg: 'rgba(236, 72, 153, 0.15)' },
   insurance: { icon: 'shield', color: '#10b981', bg: 'rgba(16, 185, 129, 0.15)' },
   rent: { icon: 'home', color: '#8b5cf6', bg: 'rgba(139, 92, 246, 0.15)' },

@@ -726,7 +726,7 @@ export class BillsRepository {
 
     for (const b of bills) {
       const isThisMonth = b.dueDate ? b.dueDate.startsWith(monthPrefix) : false;
-      if (isThisMonth) {
+      if (isThisMonth && b.status !== 'dismissed') {
         totalCommittedMonth += b.amount;
       }
 

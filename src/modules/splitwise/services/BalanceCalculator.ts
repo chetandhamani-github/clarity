@@ -226,9 +226,9 @@ export function calculatePersonBalance(
   const totalSettled = roundCurrency(settledByThem + settledByYou);
 
   const grossBalance = roundCurrency(totalReceivable - totalPayable);
-  const remainingReceivable = calculateRemainingReceivable(totalReceivable, settledByThem);
-  const remainingPayable = calculateRemainingPayable(totalPayable, settledByYou);
-  const netBalance = roundCurrency(remainingReceivable - remainingPayable);
+  const netBalance = roundCurrency(grossBalance - settledByThem + settledByYou);
+  const remainingReceivable = netBalance > 0 ? netBalance : 0;
+  const remainingPayable = netBalance < 0 ? roundCurrency(Math.abs(netBalance)) : 0;
   const status = determineBalanceStatus(netBalance);
   const statusLabel = getStatusLabel(status, netBalance);
 

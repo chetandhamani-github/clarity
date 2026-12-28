@@ -77,7 +77,7 @@ export function OnboardingChecklistCard({
       desc: 'Automatic encrypted Google Drive backups',
       icon: 'cloud-done' as const,
       isCompleted: googleDriveConnected,
-      route: '/(app)/settings',
+      route: '/(app)/cloud-backup',
     },
   ];
 

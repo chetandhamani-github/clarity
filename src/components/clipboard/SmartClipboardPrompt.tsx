@@ -7,7 +7,7 @@ import { ParsedPaymentIntent, parsePaymentClipboard } from '@/services/clipboard
 import { useAppStore } from '@/store/use-app-store';
 import { radius, ThemeColors, typography, useTheme } from '@/theme';
 import { pickDefaultAccountId } from '@/utils/account-metrics';
-import { formatCurrency, formatLocalDate } from '@/utils/format';
+import { formatCurrencyPrivacy, formatLocalDate } from '@/utils/format';
 import { MaterialIcons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
@@ -31,6 +31,7 @@ export function SmartClipboardPrompt() {
 
   const clipboardDetectionEnabled = useAppStore((state) => state.clipboardDetectionEnabled);
   const isLockScreenActive = useAppStore((state) => state.isLockScreenActive);
+  const hideBalances = useAppStore((state) => state.hideBalances);
   const setLastDismissedClipboardHash = useAppStore((state) => state.setLastDismissedClipboardHash);
 
   const { accounts } = useAccounts();
@@ -142,7 +143,7 @@ export function SmartClipboardPrompt() {
       });
 
       showToast(
-        `Logged ${formatCurrency(intent.amount)} at ${intent.merchant} to ${targetAccount.name}!`,
+        `Logged ${formatCurrencyPrivacy(intent.amount, false, hideBalances)} at ${intent.merchant} to ${targetAccount.name}!`,
         'success'
       );
     } catch {
@@ -174,7 +175,7 @@ export function SmartClipboardPrompt() {
       style={[
         styles.floatingContainer,
         {
-          bottom: insets.bottom + 65,
+          bottom: Math.max(insets.bottom, 28) + 74,
           transform: [{ translateY: slideAnim }],
         },
       ]}
@@ -196,7 +197,7 @@ export function SmartClipboardPrompt() {
             </View>
 
             <Text style={styles.amountText} numberOfLines={1}>
-              {formatCurrency(intent.amount)}{' '}
+              {formatCurrencyPrivacy(intent.amount, false, hideBalances)}{' '}
               <Text style={styles.merchantText}>at {intent.merchant}</Text>
             </Text>
           </View>
@@ -209,7 +210,12 @@ export function SmartClipboardPrompt() {
         {/* Buttons */}
         <View style={styles.buttonRow}>
           <TouchableOpacity
-            style={[styles.quickSaveBtn, { backgroundColor: colors.primary }]}
+            style={[
+              styles.quickSaveBtn,
+              { backgroundColor: colors.primary },
+              addTransactionMutation.isPending && styles.dimmedBtn,
+            ]}
+            disabled={addTransactionMutation.isPending}
             onPress={handleQuickSave}
             activeOpacity={0.8}
           >
@@ -336,6 +342,9 @@ const getStyles = (colors: ThemeColors) => {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 6,
+    },
+    dimmedBtn: {
+      opacity: 0.6,
     },
   });
   return styles;

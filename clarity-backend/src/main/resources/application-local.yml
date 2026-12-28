@@ -1,6 +1,11 @@
 clarity:
   admin:
-    secret-key: ${ADMIN_SECRET_KEY:clarity-admin-2026}
+    bootstrap:
+      email: ${ADMIN_EMAIL:admin@clarity.local}
+      password: ${ADMIN_PASSWORD:clarity-admin-local-2026}
+      name: ${ADMIN_NAME:Clarity Admin}
+    session:
+      cookie-secure: ${ADMIN_COOKIE_SECURE:false}
   auth:
     allow-unverified-fallback: ${AUTH_ALLOW_UNVERIFIED_FALLBACK:true}
 

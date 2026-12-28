@@ -196,7 +196,10 @@ export function getCalendarGridCellIndex(
 }
 
 export function isValidYmd(dateStr: string | undefined): dateStr is string {
-  return Boolean(dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr));
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
 }
 
 /**
@@ -256,7 +259,7 @@ export function resolvePresetDateRange(
       };
     }
     case 'last_90_days': {
-      const from = new Date(y, m, referenceDate.getDate() - 90);
+      const from = new Date(y, m, referenceDate.getDate() - 89);
       return { dateFrom: formatYmd(from), dateTo: todayStr };
     }
     case 'custom': {

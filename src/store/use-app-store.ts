@@ -4,6 +4,8 @@ import { create } from 'zustand';
 import { createJSONStorage, persist, StateStorage } from 'zustand/middleware';
 
 export const APP_LOCK_HINT_MMKV_KEY = 'clarity_app_lock_hint_v1';
+export const APP_PREFS_MIGRATED_MMKV_KEY = 'clarity_app_prefs_migrated_v1';
+const APP_PREFS_MMKV_KEY = 'clarity_app_storage_v1';
 
 function persistAppLockHint(
   biometricEnabled: boolean,
@@ -21,14 +23,60 @@ function persistAppLockHint(
 
 export const zustandStorage: StateStorage = {
   setItem: async (name, value) => {
-    await SecureStore.setItemAsync(name, value);
+    if (name !== 'app-storage') {
+      await SecureStore.setItemAsync(name, value);
+      return;
+    }
+    try {
+      mmkv.set(APP_PREFS_MMKV_KEY, value);
+      mmkv.set(APP_PREFS_MIGRATED_MMKV_KEY, '1');
+    } catch {
+      await SecureStore.setItemAsync(name, value);
+    }
   },
   getItem: async (name) => {
-    const value = await SecureStore.getItemAsync(name);
-    return value ?? null;
+    if (name !== 'app-storage') {
+      const value = await SecureStore.getItemAsync(name);
+      return value ?? null;
+    }
+
+    try {
+      const mmkvValue = mmkv.getString(APP_PREFS_MMKV_KEY);
+      if (mmkvValue) {
+        return mmkvValue;
+      }
+      if (mmkv.getString(APP_PREFS_MIGRATED_MMKV_KEY) === '1') {
+        return null;
+      }
+    } catch {
+      // Fall through to SecureStore read
+    }
+
+    // One-time lossless migration from SecureStore -> MMKV (keeps SecureStore intact as rollback safety)
+    const legacyValue = await SecureStore.getItemAsync(name);
+    if (legacyValue) {
+      try {
+        mmkv.set(APP_PREFS_MMKV_KEY, legacyValue);
+        mmkv.set(APP_PREFS_MIGRATED_MMKV_KEY, '1');
+      } catch {
+        // Ignore MMKV write failure; return legacyValue cleanly
+      }
+      return legacyValue;
+    }
+    try {
+      mmkv.set(APP_PREFS_MIGRATED_MMKV_KEY, '1');
+    } catch {
+      // Ignore
+    }
+    return null;
   },
   removeItem: async (name) => {
-    await SecureStore.deleteItemAsync(name);
+    try {
+      mmkv.remove(name === 'app-storage' ? APP_PREFS_MMKV_KEY : name);
+    } catch {
+      // Ignore
+    }
+    await SecureStore.deleteItemAsync(name).catch(() => {});
   },
 };
 

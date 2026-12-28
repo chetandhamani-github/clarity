@@ -1,5 +1,7 @@
 import { SmsDao } from '@/modules/sms/storage/smsDao';
+import { normalizeCategoryName } from '@/constants/categories';
 import { evaluateSmartRules } from '@/services/rules/rules-engine';
+import { computeAdditionalHoldingsValue } from '@/utils/account-metrics';
 import type {
   Account,
   MonthlyTotals,
@@ -357,7 +359,10 @@ export async function insertTransaction(
   await ensureTransactionsSchema(db);
   const id = generateId();
 
-  // 1. Validate accounts exist and compute relative balance deltas
+  // 1. Validate amount and accounts exist and compute relative balance deltas
+  if (!Number.isFinite(data.amount) || data.amount <= 0) {
+    throw new Error('Transaction amount must be a positive number');
+  }
   const account = await getAccountById(data.accountId);
   if (!account) throw new Error('Account not found');
 
@@ -399,7 +404,7 @@ export async function insertTransaction(
       source === 'SMS' ? 'sms' : 'manual'
     );
 
-    if (ruleResult.category) finalCategory = ruleResult.category;
+    if (data.type !== 'transfer' && ruleResult.category) finalCategory = ruleResult.category;
     if (ruleResult.note) finalNote = ruleResult.note;
     if (ruleResult.status) status = ruleResult.status as TransactionStatus;
     if (ruleResult.tagsToAdd && ruleResult.tagsToAdd.length > 0) {
@@ -413,6 +418,8 @@ export async function insertTransaction(
   } catch {
     // Smart rules evaluation should not block transaction creation
   }
+
+  finalCategory = normalizeCategoryName(finalCategory, data.type);
 
   // 2. Insert transaction and update account balance atomically
   const createdAt = data.createdAt || new Date().toISOString();
@@ -510,6 +517,109 @@ export async function insertTransaction(
   return { id, ...data, category: finalCategory, note: finalNote, source, status, createdAt };
 }
 
+/**
+ * Inserts a batch of transactions atomically inside a single SQLite transaction.
+ * If any row fails validation or insert, the entire batch rolls back with no partial state.
+ */
+export async function insertTransactionsBatch(
+  items: Omit<Transaction, 'id'>[],
+  options: InsertTransactionOptions = {}
+): Promise<Transaction[]> {
+  if (items.length === 0) return [];
+  const db = getDatabase();
+  await ensureTransactionsSchema(db);
+  const shouldUpdateAccountBalance = options.updateAccountBalance !== false;
+
+  const prepared: Transaction[] = [];
+  const accountDeltas = new Map<string, number>();
+  const validatedAccountIds = new Set<string>();
+
+  for (const data of items) {
+    if (!Number.isFinite(data.amount) || data.amount <= 0) {
+      throw new Error('Transaction amount must be a positive number');
+    }
+    if (!validatedAccountIds.has(data.accountId)) {
+      const account = await getAccountById(data.accountId);
+      if (!account) throw new Error('Account not found');
+      validatedAccountIds.add(data.accountId);
+    }
+    if (data.type === 'transfer') {
+      if (!data.toAccountId) throw new Error('Transfer missing destination account');
+      if (data.toAccountId === data.accountId) {
+        throw new Error('Source and destination accounts cannot be the same');
+      }
+      if (!validatedAccountIds.has(data.toAccountId)) {
+        const dst = await getAccountById(data.toAccountId);
+        if (!dst) throw new Error('Destination account not found');
+        validatedAccountIds.add(data.toAccountId);
+      }
+    }
+
+    const id = generateId();
+    const source: TransactionSource = data.source || 'STATEMENT';
+    const status: TransactionStatus = data.status || 'VERIFIED';
+    const category = normalizeCategoryName(data.category, data.type);
+    const createdAt = data.createdAt || new Date().toISOString();
+
+    prepared.push({
+      id,
+      ...data,
+      category,
+      source,
+      status,
+      createdAt,
+    });
+
+    if (shouldUpdateAccountBalance) {
+      const srcDelta = data.type === 'income' ? data.amount : -data.amount;
+      accountDeltas.set(data.accountId, (accountDeltas.get(data.accountId) ?? 0) + srcDelta);
+      if (data.type === 'transfer' && data.toAccountId) {
+        accountDeltas.set(
+          data.toAccountId,
+          (accountDeltas.get(data.toAccountId) ?? 0) + data.amount
+        );
+      }
+    }
+  }
+
+  await runInSerializedTransaction(db, async () => {
+    for (const tx of prepared) {
+      await db.runAsync(
+        `INSERT INTO transactions (id, account_id, amount, type, merchant, category, date, is_recurring, note, to_account_id, splits_json, source, status, sms_id, parsed_tx_id, receipt_uri, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          tx.id,
+          tx.accountId,
+          tx.amount,
+          tx.type,
+          tx.merchant,
+          tx.category,
+          tx.date,
+          tx.isRecurring ? 1 : 0,
+          tx.note,
+          tx.toAccountId || null,
+          tx.splits && tx.splits.length > 0 ? JSON.stringify(tx.splits) : null,
+          tx.source || 'STATEMENT',
+          tx.status || 'VERIFIED',
+          tx.smsId || null,
+          tx.parsedTxId || null,
+          tx.receiptUri || null,
+          tx.createdAt || new Date().toISOString(),
+        ]
+      );
+    }
+
+    if (shouldUpdateAccountBalance) {
+      const mutationTimestamp = new Date().toISOString();
+      for (const [accId, delta] of accountDeltas.entries()) {
+        await adjustAccountBalance(db, accId, Math.round(delta * 100) / 100, mutationTimestamp);
+      }
+    }
+  });
+
+  return prepared;
+}
+
 export async function updateTransaction(
   id: string,
   data: Partial<Omit<Transaction, 'id'>>
@@ -602,9 +712,12 @@ export async function updateTransaction(
       sets.push('merchant = ?');
       params.push(data.merchant);
     }
-    if (data.category !== undefined) {
+    if (newType === 'transfer' && oldTx.category !== 'Transfer') {
       sets.push('category = ?');
-      params.push(data.category);
+      params.push('Transfer');
+    } else if (data.category !== undefined) {
+      sets.push('category = ?');
+      params.push(normalizeCategoryName(data.category, newType as TransactionType));
     }
     if (data.date !== undefined) {
       sets.push('date = ?');
@@ -772,11 +885,19 @@ export async function bulkDeleteTransactions(ids: string[]): Promise<void> {
 export async function bulkUpdateCategory(ids: string[], category: string): Promise<void> {
   if (ids.length === 0) return;
   const db = getDatabase();
-  const placeholders = ids.map(() => '?').join(',');
-  await db.runAsync(
-    `UPDATE transactions SET category = ? WHERE id IN (${placeholders})`,
-    [category, ...ids]
-  );
+  const normalizedExpense = normalizeCategoryName(category, 'expense');
+  const normalizedIncome = normalizeCategoryName(category, 'income');
+  const CHUNK_SIZE = 500;
+  for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+    const chunk = ids.slice(i, i + CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(',');
+    await db.runAsync(
+      `UPDATE transactions
+       SET category = CASE WHEN type = 'income' THEN ? ELSE ? END
+       WHERE type != 'transfer' AND id IN (${placeholders})`,
+      [normalizedIncome, normalizedExpense, ...chunk]
+    );
+  }
 }
 
 export async function bulkUpdateAccount(ids: string[], targetAccountId: string): Promise<void> {
@@ -941,20 +1062,28 @@ export interface HistoryPoint {
 export async function getNetWorthHistory(days: number = 30): Promise<HistoryPoint[]> {
   const db = getDatabase();
 
-  // 1. Get current total net worth (accounts + investment holdings)
-  const currentResult = await db.getFirstAsync<{ total: number }>(
-    'SELECT COALESCE(SUM(balance), 0) as total FROM accounts'
+  // 1. Get current total net worth (accounts + uncounted investment holdings)
+  const accountRows = await db.getAllAsync<{ id: string; type: string; balance: number }>(
+    'SELECT id, type, balance FROM accounts'
   );
-  let holdingsTotal = 0;
+  const accountsTotal = accountRows.reduce((sum, a) => sum + (a.balance ?? 0), 0);
+  let additionalHoldingsTotal = 0;
   try {
-    const holdingsResult = await db.getFirstAsync<{ total: number }>(
-      'SELECT COALESCE(SUM(current_value), 0) as total FROM investment_holdings'
+    const holdingsRows = await db.getAllAsync<{ account_id: string | null; current_value: number }>(
+      'SELECT account_id, current_value FROM investment_holdings'
     );
-    holdingsTotal = holdingsResult?.total ?? 0;
+    additionalHoldingsTotal = computeAdditionalHoldingsValue(
+      accountRows.map((a) => ({
+        id: a.id,
+        type: a.type as Account['type'],
+        balance: a.balance,
+      })),
+      holdingsRows.map((h) => ({ accountId: h.account_id, currentValue: h.current_value }))
+    );
   } catch {
     // Table may not exist before migrations
   }
-  const currentBalance = (currentResult?.total ?? 0) + holdingsTotal;
+  const currentBalance = accountsTotal + additionalHoldingsTotal;
 
   // 2. Get all transactions from the last `days` days (1-day buffer for UTC-stored timestamps)
   const safeDays = Math.max(1, Math.floor(days));

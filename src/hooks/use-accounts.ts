@@ -50,6 +50,9 @@ export function useCreateAccount() {
     mutationFn: (data: Omit<Account, 'id' | 'createdAt'>) => insertAccount(data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
+      queryClient.invalidateQueries({ queryKey: ['safeToSpend'] });
+      queryClient.invalidateQueries({ queryKey: ['portfolioSummary'] });
+      queryClient.invalidateQueries({ queryKey: ['active_debt_list'] });
       invalidateAnalyticsAndHealthQueries(queryClient);
       queueAutoBackup('create-account');
     },
@@ -74,6 +77,9 @@ export function useDeleteAccount() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
       queryClient.invalidateQueries({ queryKey: ['transactions'] });
+      queryClient.invalidateQueries({ queryKey: ['safeToSpend'] });
+      queryClient.invalidateQueries({ queryKey: ['portfolioSummary'] });
+      queryClient.invalidateQueries({ queryKey: ['active_debt_list'] });
       invalidateAnalyticsAndHealthQueries(queryClient);
       queueAutoBackup('delete-account');
     },

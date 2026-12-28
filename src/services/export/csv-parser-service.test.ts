@@ -277,5 +277,25 @@ ORDER",UPI123,450.00,,45005.50
         balance: 14500,
       });
     });
+
+    it('supports leading and trailing minus with EUR/GBP symbols and picks chronological closing balance on same-date rows', () => {
+      const euroCsv = [
+        'Date,Description,Amount,Balance',
+        '2026-11-10,Opening Deposit,1000.00,€1000.00',
+        '2026-11-10,Coffee Shop,€25.50-,€974.50',
+        '2026-11-10,Bookstore,-£14.50,€960.00',
+        '2026-11-10,Bakery,-€10.00,€950.00',
+      ].join('\n');
+
+      const res = parseBankStatementCsv(euroCsv);
+      expect(res.transactions).toHaveLength(4);
+      expect(res.transactions.map((t) => [t.amount, t.type])).toEqual([
+        [1000, 'income'],
+        [25.5, 'expense'],
+        [14.5, 'expense'],
+        [10, 'expense'],
+      ]);
+      expect(res.closingBalance).toBe(950);
+    });
   });
 });

@@ -1,7 +1,10 @@
 package com.clarity.splitwise.service;
 
 import com.clarity.auth.entity.User;
+import com.clarity.auth.entity.UserSession;
 import com.clarity.auth.repository.UserRepository;
+import com.clarity.auth.repository.UserSessionRepository;
+import com.clarity.auth.service.SessionTokenHasher;
 import com.clarity.exception.ApiException;
 import com.clarity.splitwise.dto.*;
 import com.clarity.splitwise.entity.*;
@@ -13,6 +16,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.*;
@@ -30,6 +35,13 @@ public class SplitwiseServiceImpl implements SplitwiseService {
     private final SplitExpenseRepository splitExpenseRepository;
     private final SplitExpenseSplitRepository splitExpenseSplitRepository;
     private final UserRepository userRepository;
+    private org.springframework.beans.factory.ObjectProvider<UserSessionRepository> userSessionRepositoryProvider;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setUserSessionRepositoryProvider(
+            org.springframework.beans.factory.ObjectProvider<UserSessionRepository> provider) {
+        this.userSessionRepositoryProvider = provider;
+    }
 
     @Override
     @Transactional
@@ -63,12 +75,12 @@ public class SplitwiseServiceImpl implements SplitwiseService {
         Map<String, String> personEmailMap = new HashMap<>();
         Map<String, String> personNameMap = new HashMap<>();
 
+        Set<String> savedPersonIds = new HashSet<>();
         // 1. Process incoming people
         if (request.getPeople() != null) {
             for (SplitPersonDTO p : request.getPeople()) {
                 if (p.getId() == null) continue;
                 incomingPersonIds.add(p.getId());
-                confirmedIds.add(p.getId());
 
                 Instant recordUpdatedAt = parseInstant(p.getUpdatedAt(), syncTimestamp);
                 Instant recordCreatedAt = parseInstant(p.getCreatedAt(), syncTimestamp);
@@ -81,7 +93,12 @@ public class SplitwiseServiceImpl implements SplitwiseService {
                     personNameMap.put(p.getId(), p.getName().trim());
                 }
 
-                Optional<SplitPerson> existingOpt = findAuthorizedPerson(p.getId(), installationId, currentUserEmail);
+                Optional<SplitPerson> rawExistingOpt = splitPersonRepository.findById(p.getId());
+                if (rawExistingOpt.isPresent()
+                        && !isRecordOwnerOrDevice(rawExistingOpt.get().getOwnerEmail(), rawExistingOpt.get().getInstallationId(), installationId, currentUserEmail)) {
+                    continue;
+                }
+                Optional<SplitPerson> existingOpt = rawExistingOpt;
                 if (p.isDeleted()) {
                     if (existingOpt.isPresent()) {
                         SplitPerson person = existingOpt.get();
@@ -89,6 +106,7 @@ public class SplitwiseServiceImpl implements SplitwiseService {
                         person.setUpdatedAt(recordUpdatedAt);
                         splitPersonRepository.save(person);
                     }
+                    confirmedIds.add(p.getId());
                     continue;
                 }
 
@@ -110,6 +128,8 @@ public class SplitwiseServiceImpl implements SplitwiseService {
                 person.setUpdatedAt(recordUpdatedAt);
 
                 splitPersonRepository.save(person);
+                savedPersonIds.add(p.getId());
+                confirmedIds.add(p.getId());
             }
         }
 
@@ -118,7 +138,6 @@ public class SplitwiseServiceImpl implements SplitwiseService {
             for (SplitDebtDTO d : request.getDebts()) {
                 if (d.getId() == null) continue;
                 incomingDebtIds.add(d.getId());
-                confirmedIds.add(d.getId());
 
                 Instant recordUpdatedAt = parseInstant(d.getUpdatedAt(), syncTimestamp);
                 Instant recordCreatedAt = parseInstant(d.getCreatedAt(), syncTimestamp);
@@ -131,7 +150,12 @@ public class SplitwiseServiceImpl implements SplitwiseService {
                             .orElse(null);
                 }
 
-                Optional<SplitDebt> existingOpt = findAuthorizedDebt(d.getId(), installationId, currentUserEmail);
+                Optional<SplitDebt> rawExistingOpt = splitDebtRepository.findById(d.getId());
+                if (rawExistingOpt.isPresent()
+                        && !isRecordOwnerOrDevice(rawExistingOpt.get().getOwnerEmail(), rawExistingOpt.get().getInstallationId(), installationId, currentUserEmail)) {
+                    continue;
+                }
+                Optional<SplitDebt> existingOpt = rawExistingOpt;
                 if (d.isDeleted()) {
                     if (existingOpt.isPresent()) {
                         SplitDebt debt = existingOpt.get();
@@ -139,23 +163,32 @@ public class SplitwiseServiceImpl implements SplitwiseService {
                         debt.setUpdatedAt(recordUpdatedAt);
                         splitDebtRepository.save(debt);
                     }
+                    confirmedIds.add(d.getId());
                     continue;
                 }
 
                 if (d.getPersonId() == null || d.getAmount() == null) continue;
 
-                // Ensure person exists in database to satisfy foreign key constraint
-                if (!splitPersonRepository.existsById(d.getPersonId())) {
-                    SplitPerson placeholder = SplitPerson.builder()
-                            .id(d.getPersonId())
-                            .installationId(installationId)
-                            .name(personNameMap.getOrDefault(d.getPersonId(), "Friend"))
-                            .email(friendEmail)
-                            .ownerEmail(currentUserEmail)
-                            .createdAt(recordCreatedAt)
-                            .updatedAt(recordUpdatedAt)
-                            .build();
-                    splitPersonRepository.save(placeholder);
+                // Ensure person exists and belongs to caller
+                if (!savedPersonIds.contains(d.getPersonId())) {
+                    Optional<SplitPerson> rawPersonOpt = splitPersonRepository.findById(d.getPersonId());
+                    if (rawPersonOpt.isPresent()) {
+                        if (!isRecordOwnerOrDevice(rawPersonOpt.get().getOwnerEmail(), rawPersonOpt.get().getInstallationId(), installationId, currentUserEmail)) {
+                            continue;
+                        }
+                    } else {
+                        SplitPerson placeholder = SplitPerson.builder()
+                                .id(d.getPersonId())
+                                .installationId(installationId)
+                                .name(personNameMap.getOrDefault(d.getPersonId(), "Friend"))
+                                .email(friendEmail)
+                                .ownerEmail(currentUserEmail)
+                                .createdAt(recordCreatedAt)
+                                .updatedAt(recordUpdatedAt)
+                                .build();
+                        splitPersonRepository.save(placeholder);
+                        savedPersonIds.add(d.getPersonId());
+                    }
                 }
 
                 SplitDebt debt = existingOpt.orElseGet(() -> SplitDebt.builder()
@@ -174,6 +207,7 @@ public class SplitwiseServiceImpl implements SplitwiseService {
                 debt.setUpdatedAt(recordUpdatedAt);
 
                 splitDebtRepository.save(debt);
+                confirmedIds.add(d.getId());
             }
         }
 
@@ -182,7 +216,6 @@ public class SplitwiseServiceImpl implements SplitwiseService {
             for (SplitSettlementDTO s : request.getSettlements()) {
                 if (s.getId() == null) continue;
                 incomingSettlementIds.add(s.getId());
-                confirmedIds.add(s.getId());
 
                 Instant recordUpdatedAt = parseInstant(s.getUpdatedAt(), syncTimestamp);
                 Instant recordCreatedAt = parseInstant(s.getCreatedAt(), syncTimestamp);
@@ -201,7 +234,12 @@ public class SplitwiseServiceImpl implements SplitwiseService {
                         ? s.getGroupId().trim()
                         : null;
 
-                Optional<SplitSettlement> existingOpt = findAuthorizedSettlement(s.getId(), installationId, currentUserEmail);
+                Optional<SplitSettlement> rawExistingOpt = splitSettlementRepository.findById(s.getId());
+                if (rawExistingOpt.isPresent()
+                        && !isRecordOwnerOrDevice(rawExistingOpt.get().getOwnerEmail(), rawExistingOpt.get().getInstallationId(), installationId, currentUserEmail)) {
+                    continue;
+                }
+                Optional<SplitSettlement> existingOpt = rawExistingOpt;
                 if (s.isDeleted()) {
                     String existingGroupId = existingOpt.map(SplitSettlement::getGroupId).orElse(normalizedGroupId);
                     if (existingOpt.isPresent()) {
@@ -210,30 +248,44 @@ public class SplitwiseServiceImpl implements SplitwiseService {
                         settlement.setUpdatedAt(recordUpdatedAt);
                         splitSettlementRepository.save(settlement);
                     }
-                    if (existingGroupId != null && currentUserEmail != null && friendEmail != null) {
+                    if (existingOpt.isPresent() && existingGroupId != null && currentUserEmail != null && friendEmail != null) {
+                        final String targetFriendEmail = friendEmail;
                         splitSettlementRepository.findById(getInverseId(s.getId())).ifPresent(invSettlement -> {
-                            invSettlement.setDeleted(true);
-                            invSettlement.setUpdatedAt(recordUpdatedAt);
-                            splitSettlementRepository.save(invSettlement);
+                            boolean sameGroup = existingGroupId.equals(invSettlement.getGroupId());
+                            boolean ownedByFriend = targetFriendEmail.equalsIgnoreCase(invSettlement.getOwnerEmail());
+                            if (sameGroup && ownedByFriend) {
+                                invSettlement.setDeleted(true);
+                                invSettlement.setUpdatedAt(recordUpdatedAt);
+                                splitSettlementRepository.save(invSettlement);
+                            }
                         });
                     }
+                    confirmedIds.add(s.getId());
                     continue;
                 }
 
                 if (s.getPersonId() == null || s.getAmount() == null) continue;
 
-                // Ensure person exists in database to satisfy foreign key constraint
-                if (!splitPersonRepository.existsById(s.getPersonId())) {
-                    SplitPerson placeholder = SplitPerson.builder()
-                            .id(s.getPersonId())
-                            .installationId(installationId)
-                            .name(personNameMap.getOrDefault(s.getPersonId(), "Friend"))
-                            .email(friendEmail)
-                            .ownerEmail(currentUserEmail)
-                            .createdAt(recordCreatedAt)
-                            .updatedAt(recordUpdatedAt)
-                            .build();
-                    splitPersonRepository.save(placeholder);
+                // Ensure person exists and belongs to caller
+                if (!savedPersonIds.contains(s.getPersonId())) {
+                    Optional<SplitPerson> rawPersonOpt = splitPersonRepository.findById(s.getPersonId());
+                    if (rawPersonOpt.isPresent()) {
+                        if (!isRecordOwnerOrDevice(rawPersonOpt.get().getOwnerEmail(), rawPersonOpt.get().getInstallationId(), installationId, currentUserEmail)) {
+                            continue;
+                        }
+                    } else {
+                        SplitPerson placeholder = SplitPerson.builder()
+                                .id(s.getPersonId())
+                                .installationId(installationId)
+                                .name(personNameMap.getOrDefault(s.getPersonId(), "Friend"))
+                                .email(friendEmail)
+                                .ownerEmail(currentUserEmail)
+                                .createdAt(recordCreatedAt)
+                                .updatedAt(recordUpdatedAt)
+                                .build();
+                        splitPersonRepository.save(placeholder);
+                        savedPersonIds.add(s.getPersonId());
+                    }
                 }
 
                 SplitSettlement settlement = existingOpt.orElseGet(() -> SplitSettlement.builder()
@@ -253,10 +305,11 @@ public class SplitwiseServiceImpl implements SplitwiseService {
                 settlement.setUpdatedAt(recordUpdatedAt);
 
                 splitSettlementRepository.save(settlement);
+                confirmedIds.add(s.getId());
 
-                // Mirror settlement to friend only when settling a collaborative group balance
+                // Mirror settlement to friend only when settling a collaborative group balance they both belong to
                 if (normalizedGroupId != null && currentUserEmail != null && friendEmail != null && !friendEmail.equalsIgnoreCase(currentUserEmail)) {
-                    mirrorSettlementForFriend(currentUserEmail, currentUserName, friendEmail, s, normalizedGroupId, recordCreatedAt, recordUpdatedAt);
+                    mirrorSettlementForFriend(installationId, currentUserEmail, currentUserName, friendEmail, s, normalizedGroupId, recordCreatedAt, recordUpdatedAt);
                 }
             }
         }
@@ -266,7 +319,6 @@ public class SplitwiseServiceImpl implements SplitwiseService {
             for (SplitGroupDTO g : request.getGroups()) {
                 if (g.getId() == null) continue;
                 incomingGroupIds.add(g.getId());
-                confirmedIds.add(g.getId());
 
                 Instant recordUpdatedAt = parseInstant(g.getUpdatedAt(), syncTimestamp);
                 Instant recordCreatedAt = parseInstant(g.getCreatedAt(), syncTimestamp);
@@ -283,6 +335,7 @@ public class SplitwiseServiceImpl implements SplitwiseService {
                         group.setUpdatedAt(recordUpdatedAt);
                         splitGroupRepository.save(group);
                     }
+                    confirmedIds.add(g.getId());
                     continue;
                 }
 
@@ -307,6 +360,7 @@ public class SplitwiseServiceImpl implements SplitwiseService {
                 group.setUpdatedAt(recordUpdatedAt);
 
                 splitGroupRepository.save(group);
+                confirmedIds.add(g.getId());
 
                 // Resolve members cleanly by canonical server person ID + member email
                 List<SplitGroupMemberDTO> incomingMembers = new ArrayList<>();
@@ -323,6 +377,7 @@ public class SplitwiseServiceImpl implements SplitwiseService {
 
                 if (!incomingMembers.isEmpty()) {
                     splitGroupMemberRepository.deleteByGroupId(g.getId());
+                    splitGroupMemberRepository.flush();
                     Set<String> seenPersonIds = new HashSet<>();
                     for (SplitGroupMemberDTO m : incomingMembers) {
                         if (m.getPersonId() == null) continue;
@@ -361,7 +416,6 @@ public class SplitwiseServiceImpl implements SplitwiseService {
             for (SplitExpenseDTO e : request.getExpenses()) {
                 if (e.getId() == null) continue;
                 incomingExpenseIds.add(e.getId());
-                confirmedIds.add(e.getId());
 
                 Instant recordUpdatedAt = parseInstant(e.getUpdatedAt(), syncTimestamp);
                 Instant recordCreatedAt = parseInstant(e.getCreatedAt(), syncTimestamp);
@@ -384,6 +438,7 @@ public class SplitwiseServiceImpl implements SplitwiseService {
                         exp.setUpdatedAt(recordUpdatedAt);
                         splitExpenseRepository.save(exp);
                     }
+                    confirmedIds.add(e.getId());
                     continue;
                 }
 
@@ -428,10 +483,12 @@ public class SplitwiseServiceImpl implements SplitwiseService {
                 exp.setUpdatedAt(recordUpdatedAt);
 
                 splitExpenseRepository.save(exp);
+                confirmedIds.add(e.getId());
 
-                // Splits
+                // Splits (never overwrite split rows owned by another expense)
                 if (e.getSplits() != null) {
                     splitExpenseSplitRepository.deleteByExpenseId(e.getId());
+                    splitExpenseSplitRepository.flush();
                     for (SplitExpenseSplitDTO s : e.getSplits()) {
                         if (s.getPersonId() == null) continue;
                         ResolvedPerson resolvedSplitPerson = resolveCanonicalPerson(
@@ -446,8 +503,15 @@ public class SplitwiseServiceImpl implements SplitwiseService {
                                 recordCreatedAt,
                                 recordUpdatedAt
                         );
+                        String splitId = s.getId() != null && !s.getId().isBlank() ? s.getId().trim() : UUID.randomUUID().toString();
+                        boolean ownedByOtherExpense = splitExpenseSplitRepository.findById(splitId)
+                                .map(existingSplit -> !e.getId().equals(existingSplit.getExpenseId()))
+                                .orElse(false);
+                        if (ownedByOtherExpense) {
+                            splitId = UUID.randomUUID().toString();
+                        }
                         SplitExpenseSplit split = SplitExpenseSplit.builder()
-                                .id(s.getId() != null ? s.getId() : UUID.randomUUID().toString())
+                                .id(splitId)
                                 .expenseId(e.getId())
                                 .personId(resolvedSplitPerson.personId())
                                 .personEmail(resolvedSplitPerson.email())
@@ -605,8 +669,8 @@ public class SplitwiseServiceImpl implements SplitwiseService {
                 .map(this::mapExpense)
                 .toList();
 
-        log.info("Splitwise sync completed for installation {} / user {}: received (P:{}, D:{}, S:{}, G:{}, E:{}), sent delta (P:{}, D:{}, S:{}, G:{}, E:{})",
-                installationId, currentUserEmail, incomingPersonIds.size(), incomingDebtIds.size(), incomingSettlementIds.size(),
+        log.info("Splitwise sync completed for installation {} (authenticated={}): received (P:{}, D:{}, S:{}, G:{}, E:{}), sent delta (P:{}, D:{}, S:{}, G:{}, E:{})",
+                installationId, currentUserEmail != null, incomingPersonIds.size(), incomingDebtIds.size(), incomingSettlementIds.size(),
                 incomingGroupIds.size(), incomingExpenseIds.size(),
                 deltaPeople.size(), deltaDebts.size(), deltaSettlements.size(), deltaGroups.size(), deltaExpenses.size());
 
@@ -630,6 +694,18 @@ public class SplitwiseServiceImpl implements SplitwiseService {
         String token = trimmed.startsWith("Bearer ") ? trimmed.substring(7).trim() : trimmed;
         if (token.isEmpty()) {
             throw new ApiException("Invalid or expired authentication token", HttpStatus.UNAUTHORIZED);
+        }
+        UserSessionRepository sessionRepo = userSessionRepositoryProvider != null
+                ? userSessionRepositoryProvider.getIfAvailable()
+                : null;
+        if (sessionRepo != null) {
+            String tokenHash = SessionTokenHasher.sha256Hex(token);
+            Optional<UserSession> sessionOpt =
+                    sessionRepo.findByTokenHashAndRevokedAtIsNullAndExpiresAtAfter(tokenHash, Instant.now());
+            if (sessionOpt.isPresent()) {
+                return userRepository.findById(sessionOpt.get().getUserId())
+                        .orElseThrow(() -> new ApiException("Invalid or expired authentication token", HttpStatus.UNAUTHORIZED));
+            }
         }
         return userRepository.findByAuthToken(token)
                 .orElseThrow(() -> new ApiException("Invalid or expired authentication token", HttpStatus.UNAUTHORIZED));
@@ -773,15 +849,45 @@ public class SplitwiseServiceImpl implements SplitwiseService {
         return id.endsWith("_inv") ? id.substring(0, id.length() - 4) : id + "_inv";
     }
 
-    private void mirrorSettlementForFriend(String userEmail, String userName, String friendEmail,
+    private static String stableCollabId(String friendEmail, String userEmail) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest((friendEmail + ":" + userEmail).getBytes(StandardCharsets.UTF_8));
+            return "p_collab_" + HexFormat.of().formatHex(digest, 0, 8);
+        } catch (Exception e) {
+            return "p_collab_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        }
+    }
+
+    private void mirrorSettlementForFriend(String installationId, String userEmail, String userName, String friendEmail,
                                            SplitSettlementDTO originalSettlement, String groupId,
                                            Instant createdAt, Instant updatedAt) {
         try {
+            Optional<SplitGroup> groupOpt = splitGroupRepository.findById(groupId);
+            if (groupOpt.isEmpty() || !isAuthorizedForGroup(groupOpt.get(), installationId, userEmail)) {
+                return;
+            }
+            boolean friendIsMember = friendEmail.equalsIgnoreCase(groupOpt.get().getOwnerEmail())
+                    || splitGroupMemberRepository.existsByGroupIdAndMemberEmailIgnoreCase(groupId, friendEmail);
+            if (!friendIsMember) {
+                return;
+            }
+
+            String inverseSettlementId = getInverseId(originalSettlement.getId());
+            Optional<SplitSettlement> existingInverseOpt = splitSettlementRepository.findById(inverseSettlementId);
+            if (existingInverseOpt.isPresent()) {
+                SplitSettlement existingInv = existingInverseOpt.get();
+                if (!groupId.equals(existingInv.getGroupId())
+                        || !friendEmail.equalsIgnoreCase(existingInv.getOwnerEmail())) {
+                    return;
+                }
+            }
+
             // Reuse existing contact for friend if already present, otherwise create inverse contact
             String inverseContactId = splitPersonRepository.findByOwnerEmailAndEmail(friendEmail, userEmail)
                     .map(SplitPerson::getId)
                     .orElseGet(() -> {
-                        String id = "p_collab_" + Math.abs((friendEmail + "_" + userEmail).hashCode());
+                        String id = stableCollabId(friendEmail, userEmail);
                         if (!splitPersonRepository.existsById(id)) {
                             String displayName = userName != null && !userName.trim().isEmpty()
                                     ? userName
@@ -800,12 +906,11 @@ public class SplitwiseServiceImpl implements SplitwiseService {
                         return id;
                     });
 
-            String inverseSettlementId = getInverseId(originalSettlement.getId());
             String inverseSettlementType = "THEY_PAID".equalsIgnoreCase(originalSettlement.getSettlementType())
                     ? "YOU_PAID"
                     : "THEY_PAID";
 
-            SplitSettlement inverseSettlement = splitSettlementRepository.findById(inverseSettlementId)
+            SplitSettlement inverseSettlement = existingInverseOpt
                     .orElseGet(() -> SplitSettlement.builder()
                             .id(inverseSettlementId)
                             .installationId("user_" + friendEmail)
@@ -824,9 +929,9 @@ public class SplitwiseServiceImpl implements SplitwiseService {
             inverseSettlement.setUpdatedAt(updatedAt);
 
             splitSettlementRepository.save(inverseSettlement);
-            log.info("Mirrored group settlement {} for friend {} in group {}", inverseSettlementId, friendEmail, groupId);
+            log.info("Mirrored group settlement {} in group {}", inverseSettlementId, groupId);
         } catch (Exception e) {
-            log.error("Failed to mirror settlement for friend {}: {}", friendEmail, e.getMessage());
+            log.error("Failed to mirror settlement in group {}: {}", groupId, e.getMessage());
         }
     }
 

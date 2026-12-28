@@ -134,7 +134,7 @@ export function UpcomingRemindersWidget() {
                 </View>
                 {item.amount !== undefined && item.amount > 0 ? (
                   <Text style={[styles.itemAmount, { color: colors.onSurface }]}>
-                    {formatCurrencyPrivacy(item.amount, hideBalances)}
+                    {formatCurrencyPrivacy(item.amount, false, hideBalances)}
                   </Text>
                 ) : (
                   <MaterialIcons name="chevron-right" size={18} color={colors.outline} />

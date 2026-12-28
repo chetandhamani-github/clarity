@@ -17,9 +17,10 @@ import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import { useAccount, useClearAccountData, useDeleteAccount, useSetPrimaryAccount } from '@/hooks/use-accounts';
 import { usePaginatedTransactions, useAccountHistory } from '@/hooks/use-transactions';
 import { useAccountReconciliation, useCreateAdjustmentEntry } from '@/hooks/use-reconciliation';
+import { useAppStore } from '@/store/use-app-store';
 import { useToast, useAlert, DiscrepancyBanner } from '@/components/ui';
 import { LineChart } from 'react-native-gifted-charts';
-import { formatCurrency, formatDate, formatTransactionTime, getTransactionSign } from '@/utils/format';
+import { formatCurrency, formatCurrencyPrivacy, formatDate, formatTransactionTime, getTransactionSign } from '@/utils/format';
 import {
   buildStartMidEndLabels,
   normalizeLineChartValues,
@@ -60,6 +61,7 @@ export default function AccountDetailsScreen() {
   const { mutate: clearAccountData, isPending: isClearingData } = useClearAccountData();
   const { mutate: deleteAccount, isPending: isDeleting } = useDeleteAccount();
   const { setPrimary, isPending: isSettingPrimary } = useSetPrimaryAccount();
+  const hideBalances = useAppStore((state) => state.hideBalances);
   const [showMenu, setShowMenu] = useState(false);
   const { showToast } = useToast();
   const { showAlert } = useAlert();
@@ -183,9 +185,9 @@ export default function AccountDetailsScreen() {
     () =>
       paddedHistory.map((point, index) => ({
         value: chartConfig.values[index] ?? 0,
-        dataPointText: formatCurrency(point.value),
+        dataPointText: formatCurrencyPrivacy(point.value, false, hideBalances),
       })),
-    [paddedHistory, chartConfig.values]
+    [paddedHistory, chartConfig.values, hideBalances]
   );
 
   const axisDates = useMemo(
@@ -319,7 +321,7 @@ export default function AccountDetailsScreen() {
         }
       />
 
-      {isLoading || !account ? (
+      {isLoading ? (
         <ScrollView
           style={styles.flex1}
           contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + 120 }]}
@@ -327,6 +329,16 @@ export default function AccountDetailsScreen() {
         >
           <DetailSkeleton />
         </ScrollView>
+      ) : !account ? (
+        <View style={[styles.flex1, styles.emptyActivityBox]}>
+          <MaterialIcons name="account-balance" size={36} color={colors.outline} />
+          <Text style={styles.emptyActivityText}>
+            Account not found or may have been deleted.
+          </Text>
+          <TouchableOpacity style={styles.payBillBtn} onPress={() => router.back()}>
+            <Text style={styles.payBillBtnText}>Go Back</Text>
+          </TouchableOpacity>
+        </View>
       ) : (
         <ScrollView
           style={styles.flex1}
@@ -347,7 +359,7 @@ export default function AccountDetailsScreen() {
                       </View>
                     )}
                   </View>
-                  <Text style={styles.balanceText}>{formatCurrency(account.balance)}</Text>
+                  <Text style={styles.balanceText}>{formatCurrencyPrivacy(account.balance, false, hideBalances)}</Text>
                   {account.institution && (
                     <Text style={styles.institutionText}>{account.institution}</Text>
                   )}
@@ -386,7 +398,7 @@ export default function AccountDetailsScreen() {
                 </View>
               </View>
 
-              {['credit', 'loan', 'borrowed'].includes(account.type) && account.balance < 0 && (
+              {account.type === 'credit' && account.balance < 0 && (
                 <TouchableOpacity
                   style={styles.payBillBtn}
                   onPress={() =>
@@ -403,6 +415,118 @@ export default function AccountDetailsScreen() {
                   <MaterialIcons name="payment" size={20} color={colors.onPrimary} />
                   <Text style={styles.payBillBtnText} numberOfLines={1}>Pay Bill / Settle Debt</Text>
                 </TouchableOpacity>
+              )}
+
+              {(account.type === 'loan' || account.type === 'borrowed') && (
+                <View style={styles.accountQuickActionsCol}>
+                  {account.balance < 0 && (
+                    <TouchableOpacity
+                      style={styles.payBillBtn}
+                      onPress={() =>
+                        router.navigate({
+                          pathname: '/(app)/add-transaction',
+                          params: {
+                            type: 'transfer',
+                            toAccountId: account.id,
+                            amount: Math.abs(account.balance).toString(),
+                          },
+                        })
+                      }
+                    >
+                      <MaterialIcons name="payment" size={20} color={colors.onPrimary} />
+                      <Text style={styles.payBillBtnText} numberOfLines={1}>
+                        Pay / Settle Debt
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity
+                    style={
+                      account.balance < 0 ? styles.secondaryActionBtn : styles.payBillBtn
+                    }
+                    onPress={() =>
+                      router.navigate({
+                        pathname: '/(app)/add-transaction',
+                        params: {
+                          type: 'transfer',
+                          accountId: account.id,
+                        },
+                      })
+                    }
+                  >
+                    <MaterialIcons
+                      name="south-west"
+                      size={18}
+                      color={account.balance < 0 ? colors.primary : colors.onPrimary}
+                    />
+                    <Text
+                      style={
+                        account.balance < 0
+                          ? styles.secondaryActionBtnText
+                          : styles.payBillBtnText
+                      }
+                      numberOfLines={1}
+                    >
+                      {account.balance < 0
+                        ? 'Record Borrowed / More Loan'
+                        : 'Record Borrowed / Loan'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              {account.type === 'lent' && (
+                <View style={styles.accountQuickActionsCol}>
+                  {account.balance > 0 && (
+                    <TouchableOpacity
+                      style={styles.payBillBtn}
+                      onPress={() =>
+                        router.navigate({
+                          pathname: '/(app)/add-transaction',
+                          params: {
+                            type: 'transfer',
+                            accountId: account.id,
+                            amount: account.balance.toString(),
+                          },
+                        })
+                      }
+                    >
+                      <MaterialIcons name="call-received" size={20} color={colors.onPrimary} />
+                      <Text style={styles.payBillBtnText} numberOfLines={1}>
+                        Record Got Back
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity
+                    style={
+                      account.balance > 0 ? styles.secondaryActionBtn : styles.payBillBtn
+                    }
+                    onPress={() =>
+                      router.navigate({
+                        pathname: '/(app)/add-transaction',
+                        params: {
+                          type: 'transfer',
+                          toAccountId: account.id,
+                        },
+                      })
+                    }
+                  >
+                    <MaterialIcons
+                      name="north-east"
+                      size={18}
+                      color={account.balance > 0 ? colors.primary : colors.onPrimary}
+                    />
+                    <Text
+                      style={
+                        account.balance > 0
+                          ? styles.secondaryActionBtnText
+                          : styles.payBillBtnText
+                      }
+                      numberOfLines={1}
+                    >
+                      Record Lent Money
+                    </Text>
+                  </TouchableOpacity>
+                </View>
               )}
 
               {/* Balance Trend LineChart */}
@@ -615,19 +739,19 @@ export default function AccountDetailsScreen() {
                         <Text style={styles.utilizationStatText}>
                           Spent:{' '}
                           <Text style={styles.utilizationStatValue}>
-                            {formatCurrency(creditUtilizationInfo.spent)}
+                            {formatCurrencyPrivacy(creditUtilizationInfo.spent, false, hideBalances)}
                           </Text>
                         </Text>
                         <Text style={styles.utilizationStatText}>
                           Available:{' '}
                           <Text style={styles.utilizationStatValue}>
-                            {formatCurrency(creditUtilizationInfo.available)}
+                            {formatCurrencyPrivacy(creditUtilizationInfo.available, false, hideBalances)}
                           </Text>
                         </Text>
                         <Text style={styles.utilizationStatText}>
                           Limit:{' '}
                           <Text style={styles.utilizationStatValue}>
-                            {formatCurrency(creditUtilizationInfo.limit)}
+                            {formatCurrencyPrivacy(creditUtilizationInfo.limit, false, hideBalances)}
                           </Text>
                         </Text>
                       </View>
@@ -792,7 +916,7 @@ export default function AccountDetailsScreen() {
                                   ]}
                                 >
                                   {sign}
-                                  {formatCurrency(tx.amount)}
+                                  {formatCurrencyPrivacy(tx.amount, false, hideBalances)}
                                 </Text>
                               </View>
                             </TouchableOpacity>
@@ -1287,6 +1411,25 @@ const getStyles = (colors: ThemeColors) => {
       ...typography.labelMd,
       color: colors.onPrimary,
       fontFamily: 'Manrope_700Bold',
+    },
+    accountQuickActionsCol: {
+      gap: 8,
+    },
+    secondaryActionBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 8,
+      backgroundColor: colors.surfaceContainerLow,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: colors.outlineVariant,
+      paddingVertical: 12,
+    },
+    secondaryActionBtnText: {
+      ...typography.labelMd,
+      color: colors.primary,
+      fontFamily: 'Manrope_600SemiBold',
     },
     billingCycleCard: {
       backgroundColor: colors.surfaceContainerLowest,

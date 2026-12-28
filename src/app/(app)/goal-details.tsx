@@ -27,7 +27,8 @@ import {
   useDeleteGoalContribution,
 } from '@/hooks/use-goals';
 import { useAccounts } from '@/hooks/use-accounts';
-import { formatCurrency, getCurrencySymbol, formatDate } from '@/utils/format';
+import { useAppStore } from '@/store/use-app-store';
+import { formatCurrency, formatCurrencyPrivacy, getCurrencySymbol, formatDate } from '@/utils/format';
 import { getLocalTodayYmd } from '@/utils/date';
 import { evaluateGoalMilestoneAlerts } from '@/services/notifications/alert-engine';
 import type { GoalContribution } from '@/types';
@@ -76,6 +77,7 @@ export default function GoalDetailsScreen() {
   const { mutate: updateGoal, isPending: isUpdating } = useUpdateGoal();
   const { mutate: deleteContrib } = useDeleteGoalContribution();
   const { accounts } = useAccounts();
+  const hideBalances = useAppStore((state) => state.hideBalances);
 
   // Contribution Form State
   const [showAdd, setShowAdd] = useState(false);
@@ -96,8 +98,11 @@ export default function GoalDetailsScreen() {
 
   if (!goal && !isLoading) {
     return (
-      <View style={[styles.container, styles.notFoundContainer, { paddingTop: insets.top }]}>
-        <Text style={{ color: colors.error }}>Goal not found</Text>
+      <View style={[styles.container, { paddingTop: insets.top }]}>
+        <Header showBack title="Goal Details" />
+        <View style={[styles.flex1, styles.notFoundContainer]}>
+          <Text style={{ color: colors.error }}>Goal not found</Text>
+        </View>
       </View>
     );
   }
@@ -213,7 +218,11 @@ export default function GoalDetailsScreen() {
         onPress: () => {
           deleteGoal(goal?.id || '', {
             onSuccess: () => {
-              router.replace('/goals');
+              if (router.canGoBack()) {
+                router.back();
+              } else {
+                router.replace('/(app)/(tabs)/goals');
+              }
             },
           });
         },
@@ -397,7 +406,7 @@ export default function GoalDetailsScreen() {
                             ]}
                             numberOfLines={1}
                           >
-                            {acc.name} ({formatCurrency(acc.balance)})
+                            {acc.name} ({formatCurrencyPrivacy(acc.balance, false, hideBalances)})
                           </Text>
                         </TouchableOpacity>
                       ))}
@@ -448,11 +457,11 @@ export default function GoalDetailsScreen() {
                   <View style={styles.amountsRow}>
                     <View>
                       <Text style={styles.amountLabel}>Saved</Text>
-                      <Text style={styles.amountCurrent}>{formatCurrency(goal.currentAmount)}</Text>
+                      <Text style={styles.amountCurrent}>{formatCurrencyPrivacy(goal.currentAmount, false, hideBalances)}</Text>
                     </View>
                     <View style={styles.alignEnd}>
                       <Text style={styles.amountLabel}>Target</Text>
-                      <Text style={styles.amountTarget}>{formatCurrency(goal.targetAmount)}</Text>
+                      <Text style={styles.amountTarget}>{formatCurrencyPrivacy(goal.targetAmount, false, hideBalances)}</Text>
                     </View>
                   </View>
                 </View>
@@ -475,13 +484,13 @@ export default function GoalDetailsScreen() {
 
                 {isCompleted ? (
                   <Text style={styles.guidanceBody}>
-                    You have achieved your target of {formatCurrency(goal.targetAmount)}. Keep up the consistent savings momentum!
+                    You have achieved your target of {formatCurrencyPrivacy(goal.targetAmount, false, hideBalances)}. Keep up the consistent savings momentum!
                   </Text>
                 ) : (
                   <View style={styles.guidanceDetails}>
                     <View style={styles.guidanceMetricRow}>
                       <Text style={styles.guidanceMetricLabel}>Remaining to save:</Text>
-                      <Text style={styles.guidanceMetricValue}>{formatCurrency(remainingAmount)}</Text>
+                      <Text style={styles.guidanceMetricValue}>{formatCurrencyPrivacy(remainingAmount, false, hideBalances)}</Text>
                     </View>
 
                     {goal.targetDate ? (
@@ -495,7 +504,7 @@ export default function GoalDetailsScreen() {
                           <View style={styles.pacingBox}>
                             <MaterialIcons name="trending-up" size={18} color={colors.primary} />
                             <Text style={styles.pacingText}>
-                              Save ~{formatCurrency(pacingData.monthlyAmount)} / month over {pacingData.months} month{pacingData.months > 1 ? 's' : ''} ({pacingData.days} days) to reach your goal on schedule.
+                              Save ~{formatCurrencyPrivacy(pacingData.monthlyAmount, false, hideBalances)} / month over {pacingData.months} month{pacingData.months > 1 ? 's' : ''} ({pacingData.days} days) to reach your goal on schedule.
                             </Text>
                           </View>
                         ) : (
@@ -561,7 +570,7 @@ export default function GoalDetailsScreen() {
 
                         <View style={styles.transactionItemRight}>
                           <Text style={styles.transactionAmount}>
-                            +{formatCurrency(contrib.amount)}
+                            +{formatCurrencyPrivacy(contrib.amount, false, hideBalances)}
                           </Text>
                           <TouchableOpacity
                             style={styles.deleteContribBtn}

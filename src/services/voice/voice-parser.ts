@@ -216,9 +216,9 @@ function extractTransactionLocally(
 
   // 1. Detect Type
   let type: 'expense' | 'income' | 'transfer' = 'expense';
-  if (/(?:income|received|got|credited|salary|refund|earned|deposit|cashback|dividend|freelance|aayi|aaya|mila|mili)/i.test(lower)) {
+  if (/\b(?:income|received|got paid|credited|salary|refund|earned|deposit(?:ed)?|cashback|dividend|freelance|aayi|aaya|mila|mili)\b/i.test(lower)) {
     type = 'income';
-  } else if (/transferred|sent to/i.test(lower)) {
+  } else if (/\b(?:transferred|sent to)\b/i.test(lower)) {
     type = 'transfer';
   }
 

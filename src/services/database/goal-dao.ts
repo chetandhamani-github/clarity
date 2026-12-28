@@ -23,7 +23,7 @@ export async function getGoals(): Promise<Goal[]> {
     targetAmount: r.target_amount,
     currentAmount: r.current_amount,
     targetDate: r.target_date,
-    autoSaveAmount: 0,
+    autoSaveAmount: Number(r.auto_save_amount) || 0,
     category: r.category,
     createdAt: r.created_at,
   }));
@@ -40,7 +40,7 @@ export async function getGoalById(id: string): Promise<Goal | null> {
     targetAmount: r.target_amount,
     currentAmount: r.current_amount,
     targetDate: r.target_date,
-    autoSaveAmount: 0,
+    autoSaveAmount: Number(r.auto_save_amount) || 0,
     category: r.category,
     createdAt: r.created_at,
   };

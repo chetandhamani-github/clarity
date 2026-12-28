@@ -30,12 +30,16 @@ export function BillCard({ bill, onPress }: BillCardProps) {
   const isPaid = bill.status === 'paid';
 
   const handlePay = async () => {
-    if (bill.paymentUrl) {
-      try {
-        await Linking.openURL(bill.paymentUrl);
-      } catch {
-        showToast('Could not open payment link', 'error');
-      }
+    if (!bill.paymentUrl) return;
+    const trimmed = bill.paymentUrl.trim();
+    if (!/^(https:\/\/|upi:\/\/)/i.test(trimmed)) {
+      showToast('Unsupported payment link scheme', 'error');
+      return;
+    }
+    try {
+      await Linking.openURL(trimmed);
+    } catch {
+      showToast('Could not open payment link', 'error');
     }
   };
 
@@ -155,11 +159,11 @@ export function BillCard({ bill, onPress }: BillCardProps) {
 
         <View style={styles.amountContainer}>
           <Text style={[styles.amount, { color: colors.onSurface }]}>
-            {formatCurrencyPrivacy(bill.amount, hideBalances)}
+            {formatCurrencyPrivacy(bill.amount, false, hideBalances)}
           </Text>
           {bill.minAmount ? (
             <Text style={[styles.minDueText, { color: colors.onSurfaceVariant }]}>
-              Min: {formatCurrencyPrivacy(bill.minAmount, hideBalances)}
+              Min: {formatCurrencyPrivacy(bill.minAmount, false, hideBalances)}
             </Text>
           ) : null}
         </View>

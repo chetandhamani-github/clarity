@@ -559,7 +559,7 @@ export function PersonDetailsScreen() {
                   adjustsFontSizeToFit
                 >
                   {isOwedToMe ? '+' : isYouOwe ? '-' : ''}
-                  {formatCurrencyPrivacy(Math.abs(personBalance.netBalance), hideBalances)}
+                  {formatCurrencyPrivacy(Math.abs(personBalance.netBalance), false, hideBalances)}
                 </Text>
 
                 <View style={[styles.statusBadge, { backgroundColor: balanceBg }]}>
@@ -578,7 +578,7 @@ export function PersonDetailsScreen() {
                     Owed To You
                   </Text>
                   <Text style={[styles.breakdownValue, styles.positiveText]}>
-                    +{formatCurrencyPrivacy(personBalance.remainingReceivable, hideBalances)}
+                    +{formatCurrencyPrivacy(personBalance.remainingReceivable, false, hideBalances)}
                   </Text>
                 </View>
 
@@ -589,7 +589,7 @@ export function PersonDetailsScreen() {
                     You Owe
                   </Text>
                   <Text style={[styles.breakdownValue, styles.negativeText]}>
-                    -{formatCurrencyPrivacy(personBalance.remainingPayable ?? personBalance.totalPayable, hideBalances)}
+                    -{formatCurrencyPrivacy(personBalance.remainingPayable ?? personBalance.totalPayable, false, hideBalances)}
                   </Text>
                 </View>
 
@@ -600,7 +600,7 @@ export function PersonDetailsScreen() {
                     Settled
                   </Text>
                   <Text style={[styles.breakdownValue, { color: colors.onSurfaceVariant }]}>
-                    {formatCurrencyPrivacy(personBalance.totalSettled, hideBalances)}
+                    {formatCurrencyPrivacy(personBalance.totalSettled, false, hideBalances)}
                   </Text>
                 </View>
               </View>
@@ -767,7 +767,7 @@ export function PersonDetailsScreen() {
                 <View style={styles.itemRight}>
                   <Text style={[styles.itemAmount, { color: itemColor }]}>
                     {isOweMe ? '+' : '-'}
-                    {formatCurrencyPrivacy(debt.amount, hideBalances)}
+                    {formatCurrencyPrivacy(debt.amount, false, hideBalances)}
                   </Text>
                   <View style={styles.itemActions}>
                     <TouchableOpacity
@@ -837,7 +837,7 @@ export function PersonDetailsScreen() {
 
                 <View style={styles.itemRight}>
                   <Text style={[styles.itemAmount, { color: colors.onSurface }]}>
-                    {formatCurrencyPrivacy(settlement.amount, hideBalances)}
+                    {formatCurrencyPrivacy(settlement.amount, false, hideBalances)}
                   </Text>
                   <TouchableOpacity
                     style={styles.itemDeleteBtn}
@@ -894,7 +894,7 @@ export function PersonDetailsScreen() {
                 <View style={styles.itemRight}>
                   <Text style={[styles.itemAmount, { color: itemColor }]}>
                     {isPayerYou ? '+' : '-'}
-                    {formatCurrencyPrivacy(splitAmt, hideBalances)}
+                    {formatCurrencyPrivacy(splitAmt, false, hideBalances)}
                   </Text>
                 </View>
               </View>

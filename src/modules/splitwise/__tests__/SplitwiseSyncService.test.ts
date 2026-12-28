@@ -182,4 +182,111 @@ describe('SplitwiseSyncService collaborative group identity mapping', () => {
       ['sp-2', 'exp-1', CURRENT_USER_ID, 0, 2000, null, null, 0, expect.any(String)]
     );
   });
+
+  it('guards server sync with LWW timestamps, skips self in people, dedups email, and deletes group settlements on group delete', async () => {
+    const runAsync = jest.fn().mockResolvedValue(undefined);
+    const getFirstAsync = jest.fn(async (sql: string, params?: unknown[]) => {
+      if (sql.includes('FROM splitwise_groups WHERE id = ?') && params?.[0] === 'g-stale') {
+        return { updated_at: '2026-12-28T10:00:00Z', created_at: '2026-12-20T00:00:00Z' };
+      }
+      if (sql.includes('LOWER(email) = ?') && params?.[0] === 'alice@gmail.com') {
+        return { id: 'local-alice', updated_at: '2026-12-28T10:00:00Z', created_at: '2026-12-20T00:00:00Z' };
+      }
+      return null;
+    });
+
+    (getDatabase as jest.Mock).mockReturnValue({
+      runAsync,
+      getFirstAsync,
+      withTransactionAsync: async (fn: () => Promise<void>) => fn(),
+    });
+
+    (syncSplitwiseData as jest.Mock).mockResolvedValue({
+      success: true,
+      syncedAt: '2026-12-28T12:00:00Z',
+      people: [
+        { id: 'remote-bob', name: 'Bob', email: 'bob@gmail.com', createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-28T11:00:00Z' },
+        { id: 'remote-alice', name: 'Alice Old', email: 'alice@gmail.com', createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-21T00:00:00Z' },
+      ],
+      debts: [
+        {
+          id: 'd-alice-no-email',
+          personId: 'remote-alice',
+          amount: 500,
+          type: 'OWE_ME',
+          description: 'Coffee',
+          createdAt: '2026-12-28T10:30:00Z',
+          updatedAt: '2026-12-28T10:30:00Z',
+        },
+      ],
+      settlements: [],
+      groups: [
+        { id: 'g-stale', name: 'Old Group Name', updatedAt: '2026-12-21T00:00:00Z', createdAt: '2026-12-20T00:00:00Z', members: [{ personId: 'remote-alice', email: 'alice@gmail.com' }] },
+        { id: 'g-deleted', isDeleted: true },
+      ],
+      expenses: [],
+      confirmedIds: [],
+    });
+
+    const result = await SplitwiseSyncService.getInstance().syncWithCloud();
+    expect(result.success).toBe(true);
+    expect(result.appliedCount.people).toBe(0);
+    expect(result.appliedCount.groups).toBe(1);
+    expect(result.appliedCount.debts).toBe(1);
+
+    // Self and stale email-matched Alice must not insert duplicate rows or overwrite newer local Alice
+    expect(runAsync).not.toHaveBeenCalledWith(expect.stringContaining('INSERT INTO splitwise_people'), expect.anything());
+    expect(runAsync).not.toHaveBeenCalledWith(expect.stringContaining('UPDATE splitwise_people'), expect.anything());
+
+    // Debt referencing remote-alice without email must reuse cached local-alice
+    expect(runAsync).toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO splitwise_debts'),
+      ['d-alice-no-email', 'local-alice', 500, 'OWE_ME', 'Coffee', null, '2026-12-28T10:30:00Z', '2026-12-28T10:30:00Z']
+    );
+
+    // Stale group must not overwrite local group or replace its members
+    expect(runAsync).not.toHaveBeenCalledWith(expect.stringContaining('INSERT INTO splitwise_groups'), expect.anything());
+    expect(runAsync).not.toHaveBeenCalledWith('DELETE FROM splitwise_group_members WHERE group_id = ?', ['g-stale']);
+
+    // Deleted group must clean up its settlements
+    expect(runAsync).toHaveBeenCalledWith('DELETE FROM splitwise_settlements WHERE group_id = ?', ['g-deleted']);
+  });
+
+  it('compares SQLite datetime("now") and fractional ISO timestamps numerically for LWW', async () => {
+    const runAsync = jest.fn().mockResolvedValue(undefined);
+    const getFirstAsync = jest.fn(async (sql: string, params?: unknown[]) => {
+      if (sql.includes('FROM splitwise_debts WHERE id = ?') && params?.[0] === 'd-space-newer') {
+        return { updated_at: '2026-12-28 09:00:00', created_at: '2026-12-28 09:00:00' };
+      }
+      if (sql.includes('FROM splitwise_debts WHERE id = ?') && params?.[0] === 'd-ms-older') {
+        return { updated_at: '2026-12-28T09:00:00Z', created_at: '2026-12-28T09:00:00Z' };
+      }
+      return null;
+    });
+
+    (getDatabase as jest.Mock).mockReturnValue({
+      runAsync,
+      getFirstAsync,
+      withTransactionAsync: async (fn: () => Promise<void>) => fn(),
+    });
+
+    (syncSplitwiseData as jest.Mock).mockResolvedValue({
+      success: true,
+      syncedAt: '2026-12-28T12:00:00Z',
+      people: [],
+      debts: [
+        { id: 'd-space-newer', personId: 'p1', amount: 100, type: 'OWE_ME', description: 'Stale ISO', createdAt: '2026-12-28T08:00:00Z', updatedAt: '2026-12-28T08:00:00Z' },
+        { id: 'd-ms-older', personId: 'p1', amount: 200, type: 'OWE_ME', description: 'Newer ms', createdAt: '2026-12-28T09:00:00.500Z', updatedAt: '2026-12-28T09:00:00.500Z' },
+      ],
+      settlements: [],
+      groups: [],
+      expenses: [],
+      confirmedIds: [],
+    });
+
+    const result = await SplitwiseSyncService.getInstance().syncWithCloud();
+    expect(result.appliedCount.debts).toBe(1);
+    expect(runAsync).not.toHaveBeenCalledWith(expect.stringContaining('INSERT INTO splitwise_debts'), expect.arrayContaining(['d-space-newer']));
+    expect(runAsync).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO splitwise_debts'), expect.arrayContaining(['d-ms-older']));
+  });
 });

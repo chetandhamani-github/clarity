@@ -216,48 +216,53 @@ describe('BillService', () => {
       });
 
       it('creates a new bill for next billing cycle when previous cycle was already paid', async () => {
-        // Mock existing previous month bill (paid) with same account reference
-        mockDb.getAllAsync
-          .mockResolvedValueOnce([]) // candidates within ±30d
-          .mockResolvedValueOnce([
-            {
-              id: 'bill-prev-paid',
-              title: 'Airtel Broadband',
-              provider: 'Airtel Xstream Fiber',
-              category: 'internet',
-              amount: 1178,
-              min_amount: null,
-              due_date: '2026-10-18',
-              status: 'paid',
-              account_reference: '08041234567',
-              payment_url: null,
-              sms_id: 'sms-prev',
-            },
-          ]);
+        jest.useFakeTimers().setSystemTime(new Date('2026-11-15T12:00:00Z'));
+        try {
+          // Mock existing previous month bill (paid) with same account reference
+          mockDb.getAllAsync
+            .mockResolvedValueOnce([]) // candidates within ±30d
+            .mockResolvedValueOnce([
+              {
+                id: 'bill-prev-paid',
+                title: 'Airtel Broadband',
+                provider: 'Airtel Xstream Fiber',
+                category: 'internet',
+                amount: 1178,
+                min_amount: null,
+                due_date: '2026-10-18',
+                status: 'paid',
+                account_reference: '08041234567',
+                payment_url: null,
+                sms_id: 'sms-prev',
+              },
+            ]);
 
-        mockDb.getFirstAsync
-          .mockResolvedValueOnce(null) // no sms_id match
-          .mockResolvedValueOnce(null); // no prior payment tx match
+          mockDb.getFirstAsync
+            .mockResolvedValueOnce(null) // no sms_id match
+            .mockResolvedValueOnce(null); // no prior payment tx match
 
-        // New bill due in the future (December 2026)
-        const result = await BillService.mergeOrInsertExternalBill({
-          title: 'Airtel Xstream Fiber',
-          provider: 'Airtel Xstream Fiber',
-          category: 'internet',
-          amount: 1178,
-          dueDate: '2026-12-18',
-          accountReference: '08041234567',
-          source: 'sms',
-          smsId: 'sms-dec',
-        });
+          // New bill due in the future (December 2026)
+          const result = await BillService.mergeOrInsertExternalBill({
+            title: 'Airtel Xstream Fiber',
+            provider: 'Airtel Xstream Fiber',
+            category: 'internet',
+            amount: 1178,
+            dueDate: '2026-12-18',
+            accountReference: '08041234567',
+            source: 'sms',
+            smsId: 'sms-dec',
+          });
 
-        expect(result.isNew).toBe(true);
-        expect(result.bill.dueDate).toBe('2026-12-18');
-        expect(result.bill.status).toBe('upcoming');
-        expect(mockDb.runAsync).toHaveBeenCalledWith(
-          expect.stringContaining('INSERT INTO bills'),
-          expect.anything()
-        );
+          expect(result.isNew).toBe(true);
+          expect(result.bill.dueDate).toBe('2026-12-18');
+          expect(result.bill.status).toBe('upcoming');
+          expect(mockDb.runAsync).toHaveBeenCalledWith(
+            expect.stringContaining('INSERT INTO bills'),
+            expect.anything()
+          );
+        } finally {
+          jest.useRealTimers();
+        }
       });
 
       it('matches early payment 20 days prior to due date using tokenized merchant name', async () => {

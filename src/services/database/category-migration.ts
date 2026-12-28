@@ -32,6 +32,7 @@ interface TxCatRow {
   type?: string;
   category: string;
   splits_json?: string | null;
+  parsed_tx_id?: string | null;
 }
 
 interface MerchantRuleRow {
@@ -227,12 +228,27 @@ export async function canonicalizeLegacyCategories(
     }
 
     // 2. Normalize transactions (category + splits_json)
-    const txRows = await db.getAllAsync<TxCatRow>(
-      'SELECT id, type, category, splits_json FROM transactions'
-    );
+    let txRows: TxCatRow[] = [];
+    try {
+      txRows = await db.getAllAsync<TxCatRow>(
+        'SELECT id, type, category, splits_json, parsed_tx_id FROM transactions'
+      );
+    } catch {
+      txRows = await db.getAllAsync<TxCatRow>(
+        'SELECT id, type, category, splits_json FROM transactions'
+      );
+    }
     for (const row of txRows) {
       const txType = toTransactionType(row.type);
-      const nextCat = normalizeCategoryName(row.category, txType);
+      const isSplitwiseSettlement = Boolean(
+        row.parsed_tx_id?.startsWith('splitwise_settlement_')
+      );
+      const nextCat =
+        isSplitwiseSettlement &&
+        txType === 'income' &&
+        (row.category === 'Loan & Debt Repayment' || row.category === 'Loans & EMI')
+          ? 'Refunds'
+          : normalizeCategoryName(row.category, txType);
       const nextSplits = normalizeSplitsJson(row.splits_json, txType);
       if (nextCat !== row.category || nextSplits !== null) {
         await db.runAsync(

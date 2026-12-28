@@ -1,6 +1,8 @@
 package com.clarity.common.security;
 
 import com.clarity.auth.repository.UserRepository;
+import com.clarity.auth.repository.UserSessionRepository;
+import com.clarity.auth.service.SessionTokenHasher;
 import com.clarity.device.entity.Device;
 import com.clarity.device.entity.DeviceStatus;
 import com.clarity.device.repository.DeviceRepository;
@@ -13,6 +15,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Instant;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -27,14 +33,23 @@ public class ApiProtectionInterceptor implements HandlerInterceptor {
     private static final int AI_IP_LIMIT_PER_MIN = 45;
     private static final int AUTH_LIMIT_PER_MIN = 20;
     private static final int SPLITWISE_LIMIT_PER_MIN = 60;
+    private static final int ADMIN_LIMIT_PER_MIN = 30;
+    private static final int ADMIN_LOGIN_LIMIT_PER_MIN = 10;
+    private static final int DEVICE_LIMIT_PER_MIN = 30;
     private static final int MAX_BUCKET_ENTRIES = 10_000;
     private static final Pattern INSTALLATION_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{8,128}$");
     private static final Pattern DEVICE_KEY_PATTERN = Pattern.compile("^[A-Za-z0-9._:-]{16,128}$");
 
     private final ObjectProvider<DeviceRepository> deviceRepositoryProvider;
     private final ObjectProvider<UserRepository> userRepositoryProvider;
+    private ObjectProvider<UserSessionRepository> userSessionRepositoryProvider;
     private final boolean requireClientIdentity;
     private final Map<String, RateBucket> buckets = new ConcurrentHashMap<>();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setUserSessionRepositoryProvider(ObjectProvider<UserSessionRepository> provider) {
+        this.userSessionRepositoryProvider = provider;
+    }
 
     public ApiProtectionInterceptor(
             ObjectProvider<DeviceRepository> deviceRepositoryProvider,
@@ -73,13 +88,17 @@ public class ApiProtectionInterceptor implements HandlerInterceptor {
             if (deviceRepository != null) {
                 if (hasValidInstall) {
                     Optional<Device> deviceOpt = deviceRepository.findByInstallationId(installationId);
-                    if (deviceOpt.isPresent() && deviceOpt.get().getStatus() == DeviceStatus.BLOCKED) {
+                    if (deviceOpt.isPresent()
+                            && (deviceOpt.get().getStatus() == DeviceStatus.BLOCKED
+                            || deviceOpt.get().getStatus() == DeviceStatus.SUSPENDED)) {
                         throw new ApiException("Device access has been suspended", HttpStatus.FORBIDDEN);
                     }
                 }
                 if (hasValidDeviceKey) {
                     Optional<Device> deviceByKeyOpt = deviceRepository.findByDeviceKey(deviceKey);
-                    if (deviceByKeyOpt.isPresent() && deviceByKeyOpt.get().getStatus() == DeviceStatus.BLOCKED) {
+                    if (deviceByKeyOpt.isPresent()
+                            && (deviceByKeyOpt.get().getStatus() == DeviceStatus.BLOCKED
+                            || deviceByKeyOpt.get().getStatus() == DeviceStatus.SUSPENDED)) {
                         throw new ApiException("Device access has been suspended", HttpStatus.FORBIDDEN);
                     }
                 }
@@ -97,15 +116,26 @@ public class ApiProtectionInterceptor implements HandlerInterceptor {
         } else if (path.startsWith("/api/v1/splitwise")) {
             group = "splitwise";
             limit = SPLITWISE_LIMIT_PER_MIN;
+        } else if (path.startsWith("/api/v1/admin/auth/login")) {
+            group = "admin_login";
+            limit = ADMIN_LOGIN_LIMIT_PER_MIN;
+        } else if (path.startsWith("/api/v1/admin")) {
+            group = "admin";
+            limit = ADMIN_LIMIT_PER_MIN;
+        } else if (path.startsWith("/api/v1/devices")) {
+            group = "devices";
+            limit = DEVICE_LIMIT_PER_MIN;
         } else {
             return true;
         }
 
-        String clientKey = isValidDeviceKey(deviceKey)
-                ? "dev:" + deviceKey
-                : (installationId != null
-                        ? "inst:" + installationId
-                        : (authHeader != null ? "auth:" + authHeader.hashCode() : "ip:" + resolveClientIp(request)));
+        String clientKey = ("admin".equals(group) || "admin_login".equals(group) || "devices".equals(group))
+                ? "ip:" + resolveClientIp(request)
+                : isValidDeviceKey(deviceKey)
+                        ? "dev:" + deviceKey
+                        : (installationId != null
+                                ? "inst:" + installationId
+                                : (authHeader != null ? "auth:" + sha256Prefix(authHeader) : "ip:" + resolveClientIp(request)));
 
         if (!allowRequest(group + ":" + clientKey, limit)) {
             response.setHeader("Retry-After", "60");
@@ -131,17 +161,29 @@ public class ApiProtectionInterceptor implements HandlerInterceptor {
         if (token.isEmpty()) {
             return false;
         }
+        UserSessionRepository sessionRepo = userSessionRepositoryProvider != null
+                ? userSessionRepositoryProvider.getIfAvailable()
+                : null;
+        if (sessionRepo != null) {
+            String tokenHash = SessionTokenHasher.sha256Hex(token);
+            if (sessionRepo.findByTokenHashAndRevokedAtIsNullAndExpiresAtAfter(tokenHash, Instant.now()).isPresent()) {
+                return true;
+            }
+        }
         UserRepository userRepository = userRepositoryProvider.getIfAvailable();
         if (userRepository == null) {
-            return true;
+            return false;
         }
         return userRepository.findByAuthToken(token).isPresent();
     }
 
     private boolean allowRequest(String key, int limit) {
         long now = System.currentTimeMillis();
-        if (buckets.size() > MAX_BUCKET_ENTRIES) {
-            buckets.entrySet().removeIf(entry -> now - entry.getValue().windowStart > WINDOW_MS);
+        if (buckets.size() >= MAX_BUCKET_ENTRIES) {
+            buckets.entrySet().removeIf(entry -> now - entry.getValue().windowStart >= WINDOW_MS);
+            if (buckets.size() >= MAX_BUCKET_ENTRIES && !buckets.containsKey(key)) {
+                return false;
+            }
         }
 
         RateBucket bucket = buckets.compute(key, (k, existing) -> {
@@ -153,19 +195,35 @@ public class ApiProtectionInterceptor implements HandlerInterceptor {
         return bucket.count.incrementAndGet() <= limit;
     }
 
+    private static String sha256Prefix(String value) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(value.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest, 0, 8);
+        } catch (Exception e) {
+            return Integer.toHexString(value.hashCode());
+        }
+    }
+
     private static String resolveClientIp(HttpServletRequest request) {
         String remoteAddr = request.getRemoteAddr();
         if (isTrustedProxy(remoteAddr)) {
             String forwarded = trimToNull(request.getHeader("X-Forwarded-For"));
             if (forwarded != null) {
-                int commaIdx = forwarded.indexOf(',');
-                return commaIdx > 0 ? forwarded.substring(0, commaIdx).trim() : forwarded;
+                String[] parts = forwarded.split(",");
+                for (int i = parts.length - 1; i >= 0; i--) {
+                    String candidate = parts[i].trim();
+                    if (!candidate.isEmpty() && !isTrustedProxy(candidate)) {
+                        return candidate;
+                    }
+                }
+                return parts[parts.length - 1].trim();
             }
         }
         return remoteAddr != null ? remoteAddr : "unknown";
     }
 
-    private static boolean isTrustedProxy(String remoteAddr) {
+    public static boolean isTrustedProxy(String remoteAddr) {
         if (remoteAddr == null || remoteAddr.isBlank()) {
             return false;
         }

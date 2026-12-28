@@ -121,7 +121,7 @@ describe('Reconciliation Service', () => {
         accountId: 'acc-1',
         amount: 150,
         type: 'income',
-        category: 'Adjustment',
+        category: 'Other Income',
         source: 'ADJUSTMENT',
         status: 'VERIFIED',
       }),

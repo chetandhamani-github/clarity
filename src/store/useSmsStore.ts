@@ -109,12 +109,12 @@ export const useSmsStore = create<SmsStoreState>((set, get) => ({
         ? pendingTransactions.filter((tx) => !selectedIds.includes(tx.id))
         : [];
 
-      if (toDeny.length > 0) {
-        await SmsDao.markParsedTransactionsDenied(toDeny.map((tx) => tx.id));
-      }
-
       if (toImport.length > 0) {
         await NotificationLedgerService.importParsedTransactions(toImport, { accountOverrides });
+      }
+
+      if (toDeny.length > 0) {
+        await SmsDao.markParsedTransactionsDenied(toDeny.map((tx) => tx.id));
       }
 
       let remainingUnlinked: ParsedTransaction[] = [];
@@ -173,5 +173,6 @@ export const useSmsStore = create<SmsStoreState>((set, get) => ({
       });
     }
     await get().refreshAnalytics();
+    await get().refreshReviewQueueCount();
   },
 }));

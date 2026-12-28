@@ -69,7 +69,6 @@ class SplitwiseServiceImplTest {
     @DisplayName("sync: creates records and placeholder person if person does not exist")
     void syncShouldCreateRecordsAndPlaceholders() {
         when(splitPersonRepository.findById(eq("p1"))).thenReturn(Optional.empty());
-        when(splitPersonRepository.existsById("p1")).thenReturn(true);
         when(splitDebtRepository.findById(eq("d1"))).thenReturn(Optional.empty());
 
         SplitSyncRequest request = SplitSyncRequest.builder()
@@ -153,7 +152,6 @@ class SplitwiseServiceImplTest {
 
         when(userRepository.findByAuthToken("token-alice")).thenReturn(Optional.of(userAlice));
         when(splitPersonRepository.findById(eq("p-bob"))).thenReturn(Optional.empty());
-        when(splitPersonRepository.existsById("p-bob")).thenReturn(true);
         when(splitDebtRepository.findById(eq("d1"))).thenReturn(Optional.empty());
 
         SplitSyncRequest request = SplitSyncRequest.builder()
@@ -341,5 +339,37 @@ class SplitwiseServiceImplTest {
 
         assertThat(aliceExpense.getGroupId()).isNull();
         verify(splitExpenseRepository, never()).save(argThat(exp -> "g-bob".equals(exp.getGroupId())));
+    }
+
+    @Test
+    @DisplayName("Splitwise DTOs preserve isDeleted, isArchived, and isPaid JSON property names")
+    void shouldRoundTripBooleanJsonProperties() throws Exception {
+        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+
+        String personJson = mapper.writeValueAsString(SplitPersonDTO.builder().id("p1").isDeleted(true).build());
+        assertThat(personJson).contains("\"isDeleted\":true");
+        assertThat(mapper.readValue(personJson, SplitPersonDTO.class).isDeleted()).isTrue();
+
+        String debtJson = mapper.writeValueAsString(SplitDebtDTO.builder().id("d1").isDeleted(true).build());
+        assertThat(debtJson).contains("\"isDeleted\":true");
+        assertThat(mapper.readValue(debtJson, SplitDebtDTO.class).isDeleted()).isTrue();
+
+        String settlementJson = mapper.writeValueAsString(SplitSettlementDTO.builder().id("s1").isDeleted(true).build());
+        assertThat(settlementJson).contains("\"isDeleted\":true");
+        assertThat(mapper.readValue(settlementJson, SplitSettlementDTO.class).isDeleted()).isTrue();
+
+        String groupJson = mapper.writeValueAsString(SplitGroupDTO.builder().id("g1").isArchived(true).isDeleted(true).build());
+        assertThat(groupJson).contains("\"isArchived\":true").contains("\"isDeleted\":true");
+        SplitGroupDTO decodedGroup = mapper.readValue(groupJson, SplitGroupDTO.class);
+        assertThat(decodedGroup.isArchived()).isTrue();
+        assertThat(decodedGroup.isDeleted()).isTrue();
+
+        String expenseJson = mapper.writeValueAsString(SplitExpenseDTO.builder().id("e1").isDeleted(true).build());
+        assertThat(expenseJson).contains("\"isDeleted\":true");
+        assertThat(mapper.readValue(expenseJson, SplitExpenseDTO.class).isDeleted()).isTrue();
+
+        String splitJson = mapper.writeValueAsString(SplitExpenseSplitDTO.builder().id("sp1").isPaid(true).build());
+        assertThat(splitJson).contains("\"isPaid\":true");
+        assertThat(mapper.readValue(splitJson, SplitExpenseSplitDTO.class).isPaid()).isTrue();
     }
 }

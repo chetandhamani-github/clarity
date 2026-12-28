@@ -472,7 +472,8 @@ export function parseBankStatementCsv(csvText: string): CsvParseResult {
     rows.slice(headerIndex + 1).some((r) => {
       const s = (r[colAmount] || '').trim();
       return (
-        /^-\s*(?:₹|rs\.?|inr|\$|\d)/i.test(s) ||
+        /^-\s*(?:₹|rs\.?|inr|\$|€|£|\d)/i.test(s) ||
+        /\d\s*-$/.test(s) ||
         /^\(.*\)$/.test(s) ||
         /\b(?:DR|DEBIT)\b/i.test(s)
       );
@@ -552,7 +553,7 @@ export function parseBankStatementCsv(csvText: string): CsvParseResult {
     } else if (colAmount !== -1) {
       const rawAmtStr = (row[colAmount] || '').trim();
       const isNegativeOrParen =
-        /^-\s*(?:₹|rs\.?|inr|\$|\d)/i.test(rawAmtStr) ||
+        /^-\s*(?:₹|rs\.?|inr|\$|€|£|\d)/i.test(rawAmtStr) ||
         /\d\s*-$/.test(rawAmtStr) ||
         /^\(.*\)$/.test(rawAmtStr);
       const val = cleanAmount(rawAmtStr);
@@ -662,11 +663,17 @@ export function parseBankStatementCsv(csvText: string): CsvParseResult {
 
   const txsWithBalance = transactions.filter((t) => t.balance !== undefined);
   if (txsWithBalance.length > 0) {
-    // If chronological (typical), last row is latest; if reverse chronological, first row is latest.
-    // Explicitly pick the transaction with the most recent date.
-    const sortedByDateDesc = [...txsWithBalance].sort((a, b) => b.date.localeCompare(a.date));
-    closingBalance = sortedByDateDesc[0].balance;
-    statementDate = sortedByDateDesc[0].date;
+    const firstDate = txsWithBalance[0].date;
+    const lastDate = txsWithBalance[txsWithBalance.length - 1].date;
+    const maxDate = txsWithBalance.reduce((max, t) => (t.date > max ? t.date : max), firstDate);
+    // For chronological (oldest-first) statements pick the last row on the newest date;
+    // for reverse-chronological statements pick the first row on the newest date.
+    const isChronological = firstDate <= lastDate;
+    const closingRow = isChronological
+      ? [...txsWithBalance].reverse().find((t) => t.date === maxDate)!
+      : txsWithBalance.find((t) => t.date === maxDate)!;
+    closingBalance = closingRow.balance;
+    statementDate = closingRow.date;
   }
 
   return {

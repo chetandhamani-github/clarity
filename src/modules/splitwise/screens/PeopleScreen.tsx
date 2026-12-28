@@ -30,6 +30,7 @@ export function PeopleScreen() {
     people,
     debts,
     settlements,
+    expenses,
     isLoading,
     loadAllData,
   } = useSplitwiseStore();
@@ -56,8 +57,8 @@ export function PeopleScreen() {
 
   // Compute all person balances using pure function
   const allPersonBalances = useMemo(() => {
-    return BalanceCalculator.calculatePeopleBalances(people, debts, settlements);
-  }, [people, debts, settlements]);
+    return BalanceCalculator.calculatePeopleBalances(people, debts, settlements, expenses);
+  }, [people, debts, settlements, expenses]);
 
   // Tab counts
   const tabCounts = useMemo(() => {
@@ -303,9 +304,9 @@ function PeopleListItem({ balance, hideBalances, onPress }: PeopleListItemProps)
 
   // Status text example: "Owes You ₹2000" or "You Owe ₹500" or "Settled up"
   const formattedStatusText = isOwedToMe
-    ? `Owes You ${formatCurrencyPrivacy(balance.netBalance, hideBalances)}`
+    ? `Owes You ${formatCurrencyPrivacy(balance.netBalance, false, hideBalances)}`
     : isYouOwe
-      ? `You Owe ${formatCurrencyPrivacy(Math.abs(balance.netBalance), hideBalances)}`
+      ? `You Owe ${formatCurrencyPrivacy(Math.abs(balance.netBalance), false, hideBalances)}`
       : 'Settled up';
 
   return (
@@ -366,7 +367,7 @@ function PeopleListItem({ balance, hideBalances, onPress }: PeopleListItemProps)
           ]}
         >
           {isOwedToMe ? '+' : ''}
-          {formatCurrencyPrivacy(Math.abs(balance.netBalance), hideBalances)}
+          {formatCurrencyPrivacy(Math.abs(balance.netBalance), false, hideBalances)}
         </Text>
         <MaterialIcons name="chevron-right" size={20} color={colors.onSurfaceVariant} />
       </View>

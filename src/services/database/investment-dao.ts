@@ -7,7 +7,7 @@ import type {
   InvestmentSubType,
   PortfolioSummary,
 } from '@/types';
-import { computeLiquidCash, computeNetWorth } from '@/utils/account-metrics';
+import { computeAdditionalHoldingsValue, computeLiquidCash, computeNetWorth } from '@/utils/account-metrics';
 import { getDatabase } from './index';
 
 function generateId(): string {
@@ -241,10 +241,11 @@ export async function getPortfolioSummary(accounts: Account[] = []): Promise<Por
   const gainLossPercentage =
     totalHoldingsInvested > 0 ? (unrealizedGainLoss / totalHoldingsInvested) * 100 : 0;
 
-  // Comprehensive net worth across all accounts + investment holdings (no double-counting)
+  // Comprehensive net worth across all accounts + investment holdings (no double-counting linked investment accounts)
+  const additionalHoldingsValue = computeAdditionalHoldingsValue(safeAccounts, holdings);
   const { netWorth: totalNetWorthWithInvestments } = computeNetWorth(
     safeAccounts,
-    totalHoldingsValue
+    additionalHoldingsValue
   );
 
   // Build allocation items

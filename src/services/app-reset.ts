@@ -17,7 +17,11 @@ import { clearCachedExportFiles } from '@/services/export/export-service';
 import { resetBillReminderCheckCooldown } from '@/services/notifications/alert-engine';
 import { BillAlertEngine } from '@/services/notifications/bill-alert-engine';
 import { clearAllReceiptImages } from '@/services/storage/receipt-storage';
-import { useAppStore } from '@/store/use-app-store';
+import {
+  useAppStore,
+  APP_LOCK_HINT_MMKV_KEY,
+  APP_PREFS_MIGRATED_MMKV_KEY,
+} from '@/store/use-app-store';
 import { useCopilotStore } from '@/store/use-copilot-store';
 import { useNotificationStore } from '@/store/useNotificationStore';
 import { useSmsStore } from '@/store/useSmsStore';
@@ -81,14 +85,16 @@ async function executeResetEntireAppData(queryClient?: QueryClient): Promise<voi
     LocalCategorizerEngine.clearCustomRules();
     await NativeNotificationListenerAdapter.clearBridgeState().catch(() => false);
 
-    // 6. Wipe MMKV storage while preserving installation and device/user identity keys
-    const preservedIdentityEntries = getPreservedIdentityStorageKeys()
+    // 6. Wipe MMKV storage while preserving installation, device/user identity, and app lock hint keys
+    const preservedKeys = [...getPreservedIdentityStorageKeys(), APP_LOCK_HINT_MMKV_KEY];
+    const preservedEntries = preservedKeys
       .map((key) => [key, mmkv.getString(key)] as const)
       .filter((entry): entry is readonly [string, string] => Boolean(entry[1]));
     mmkv.clearAll();
-    for (const [key, value] of preservedIdentityEntries) {
+    for (const [key, value] of preservedEntries) {
       mmkv.set(key, value);
     }
+    mmkv.set(APP_PREFS_MIGRATED_MMKV_KEY, '1');
 
     // 7. Reset in-memory Zustand stores
     useBillsStore.setState({

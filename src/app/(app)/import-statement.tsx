@@ -38,7 +38,7 @@ import {
   supportsStatementImport,
   type StatementImportItem,
 } from '@/services/export/statement-import-helpers';
-import { getTransactions, insertTransaction } from '@/services/database/transaction-dao';
+import { getTransactions, insertTransactionsBatch } from '@/services/database/transaction-dao';
 import { updateAccountBalance } from '@/services/database/account-dao';
 import { computeAccountTransactionDelta } from '@/services/database/reconciliation-service';
 import { queueAutoBackup } from '@/services/cloud/google-drive-service';
@@ -456,26 +456,27 @@ export default function ImportStatementScreen() {
     }
 
     setIsImporting(true);
+    let importedCount = 0;
+    let balanceSynced = false;
     try {
       const shouldUpdateBalancePerTx = statementBalance === null || !applyStatementBalance;
 
-      for (const tx of txsToImport) {
-        await insertTransaction(
-          {
-            accountId: selectedAccountId,
-            amount: tx.amount,
-            type: tx.type,
-            merchant: tx.merchant,
-            category: tx.category,
-            date: tx.date,
-            isRecurring: false,
-            note: tx.note,
-            source: 'STATEMENT',
-            status: 'VERIFIED',
-          },
-          { updateAccountBalance: shouldUpdateBalancePerTx }
-        );
-      }
+      await insertTransactionsBatch(
+        txsToImport.map((tx) => ({
+          accountId: selectedAccountId,
+          amount: tx.amount,
+          type: tx.type,
+          merchant: tx.merchant,
+          category: tx.category,
+          date: tx.date,
+          isRecurring: false,
+          note: tx.note,
+          source: 'STATEMENT' as const,
+          status: 'VERIFIED' as const,
+        })),
+        { updateAccountBalance: shouldUpdateBalancePerTx }
+      );
+      importedCount = txsToImport.length;
 
       const isLiability = isLiabilityAccountType(selectedAccount?.type);
       const signedStatementBalance =
@@ -500,14 +501,9 @@ export default function ImportStatementScreen() {
         }
 
         await updateAccountBalance(selectedAccountId, targetSyncedBalance);
+        balanceSynced = true;
       }
 
-      queryClient.invalidateQueries({ queryKey: ['transactions'] });
-      queryClient.invalidateQueries({ queryKey: ['accounts'] });
-      queryClient.invalidateQueries({ queryKey: ['categorySpending'] });
-      queryClient.invalidateQueries({ queryKey: ['budgetPlan'] });
-      queryClient.invalidateQueries({ queryKey: ['reconciliation'] });
-      invalidateAnalyticsAndHealthQueries(queryClient);
       queueAutoBackup('import-statement');
 
       const syncedDisplayBalance =
@@ -537,6 +533,17 @@ export default function ImportStatementScreen() {
     } catch (err: unknown) {
       setIsImporting(false);
       showToast(err instanceof Error ? err.message : 'Import failed', 'error');
+    } finally {
+      if (importedCount > 0 || balanceSynced) {
+        queryClient.invalidateQueries({ queryKey: ['transactions'] });
+        queryClient.invalidateQueries({ queryKey: ['accounts'] });
+        queryClient.invalidateQueries({ queryKey: ['categorySpending'] });
+        queryClient.invalidateQueries({ queryKey: ['budgetPlan'] });
+        queryClient.invalidateQueries({ queryKey: ['reconciliation'] });
+        queryClient.invalidateQueries({ queryKey: ['safeToSpend'] });
+        queryClient.invalidateQueries({ queryKey: ['active_debt_list'] });
+        invalidateAnalyticsAndHealthQueries(queryClient);
+      }
     }
   };
 

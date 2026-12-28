@@ -50,6 +50,7 @@ describe('streak-service', () => {
         { day: fmt(d2), total: 1200 },
         { day: fmt(d3), total: 3500 }, // Over budget -> breaks streak
       ]),
+      getFirstAsync: jest.fn().mockResolvedValue({ first_day: fmt(d3) }),
     });
 
     const result = await calculateSpendingStreaks(2000);

@@ -1,5 +1,6 @@
 package com.clarity.splitwise.dto;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -18,6 +19,7 @@ public class SplitDebtDTO {
     private BigDecimal amount;
     private String type;
     private String description;
+    @JsonProperty("isDeleted")
     private boolean isDeleted;
     private String createdAt;
     private String updatedAt;

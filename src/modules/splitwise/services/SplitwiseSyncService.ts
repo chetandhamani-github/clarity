@@ -27,6 +27,26 @@ import {
 
 const SPLITWISE_LAST_SYNCED_KEY = 'clarity_splitwise_last_synced_at';
 
+function parseTimestampMs(ts: string | null | undefined): number {
+  if (!ts) return 0;
+  const trimmed = ts.trim();
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(trimmed)
+    ? `${trimmed.replace(' ', 'T')}Z`
+    : trimmed;
+  const ms = Date.parse(normalized);
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+function shouldApplyIncoming(
+  existing: { updated_at: string | null; created_at: string } | null | undefined,
+  incomingUpdatedAt: string
+): boolean {
+  if (!existing) return true;
+  const existingMs = parseTimestampMs(existing.updated_at || existing.created_at);
+  const incomingMs = parseTimestampMs(incomingUpdatedAt);
+  return existingMs <= incomingMs;
+}
+
 export class SplitwiseSyncService implements ISplitwiseCloudSyncService {
   private static instance: SplitwiseSyncService;
   private syncInFlightPromise: Promise<SplitwiseSyncResult> | null = null;
@@ -91,50 +111,108 @@ export class SplitwiseSyncService implements ISplitwiseCloudSyncService {
 
     try {
       await db.withTransactionAsync(async () => {
+        const skippedGroupIds = new Set<string>();
+        const skippedExpenseIds = new Set<string>();
+
         // Upsert people
         for (const p of payload.people || []) {
+          const createdAt = p.createdAt || new Date().toISOString();
+          const updatedAt = p.updatedAt ?? createdAt;
+          const existing = await db.getFirstAsync<{ updated_at: string | null; created_at: string }>(
+            'SELECT updated_at, created_at FROM splitwise_people WHERE id = ?',
+            [p.id]
+          );
+          if (!shouldApplyIncoming(existing, updatedAt)) continue;
           await db.runAsync(
-            `INSERT INTO splitwise_people (id, name, email, phone, notes, created_at)
-             VALUES (?, ?, ?, ?, ?, ?)
+            `INSERT INTO splitwise_people (id, name, email, phone, notes, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
                name = excluded.name,
                email = excluded.email,
                phone = excluded.phone,
-               notes = excluded.notes;`,
-            [p.id, p.name, p.email ?? null, p.phone ?? null, p.notes ?? null, p.createdAt]
+               notes = excluded.notes,
+               updated_at = excluded.updated_at;`,
+            [p.id, p.name, p.email ?? null, p.phone ?? null, p.notes ?? null, createdAt, updatedAt]
           );
         }
 
         // Upsert debts
         for (const d of payload.debts || []) {
+          const createdAt = d.createdAt || new Date().toISOString();
+          const updatedAt = d.updatedAt ?? createdAt;
+          const existing = await db.getFirstAsync<{ updated_at: string | null; created_at: string }>(
+            'SELECT updated_at, created_at FROM splitwise_debts WHERE id = ?',
+            [d.id]
+          );
+          if (!shouldApplyIncoming(existing, updatedAt)) continue;
           await db.runAsync(
-            `INSERT INTO splitwise_debts (id, person_id, amount, type, description, friend_email, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)
+            `INSERT INTO splitwise_debts (id, person_id, amount, type, description, friend_email, group_id, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
                amount = excluded.amount,
                type = excluded.type,
                description = excluded.description,
-               friend_email = excluded.friend_email;`,
-            [d.id, d.personId, d.amount, d.type, d.description, d.friendEmail ?? null, d.createdAt]
+               friend_email = excluded.friend_email,
+               group_id = excluded.group_id,
+               updated_at = excluded.updated_at;`,
+            [
+              d.id,
+              d.personId,
+              d.amount,
+              d.type,
+              d.description,
+              d.friendEmail ?? null,
+              d.groupId ?? null,
+              createdAt,
+              updatedAt,
+            ]
           );
         }
 
         // Upsert settlements
         for (const s of payload.settlements || []) {
+          const createdAt = s.createdAt || new Date().toISOString();
+          const updatedAt = s.updatedAt ?? createdAt;
+          const existing = await db.getFirstAsync<{ updated_at: string | null; created_at: string }>(
+            'SELECT updated_at, created_at FROM splitwise_settlements WHERE id = ?',
+            [s.id]
+          );
+          if (!shouldApplyIncoming(existing, updatedAt)) continue;
           await db.runAsync(
-            `INSERT INTO splitwise_settlements (id, person_id, amount, description, settlement_type, friend_email, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)
+            `INSERT INTO splitwise_settlements (id, person_id, amount, description, settlement_type, friend_email, group_id, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
                amount = excluded.amount,
                description = excluded.description,
                settlement_type = excluded.settlement_type,
-               friend_email = excluded.friend_email;`,
-            [s.id, s.personId, s.amount, s.description ?? null, s.settlementType || 'THEY_PAID', s.friendEmail ?? null, s.createdAt]
+               friend_email = excluded.friend_email,
+               group_id = excluded.group_id,
+               updated_at = excluded.updated_at;`,
+            [
+              s.id,
+              s.personId,
+              s.amount,
+              s.description ?? null,
+              s.settlementType || 'THEY_PAID',
+              s.friendEmail ?? null,
+              s.groupId ?? null,
+              createdAt,
+              updatedAt,
+            ]
           );
         }
 
         // Upsert groups
         for (const g of payload.groups || []) {
+          const updatedAt = g.updatedAt ?? g.createdAt;
+          const existing = await db.getFirstAsync<{ updated_at: string | null; created_at: string }>(
+            'SELECT updated_at, created_at FROM splitwise_groups WHERE id = ?',
+            [g.id]
+          );
+          if (!shouldApplyIncoming(existing, updatedAt)) {
+            skippedGroupIds.add(g.id);
+            continue;
+          }
           await db.runAsync(
             `INSERT INTO splitwise_groups (id, name, description, icon, category, currency, is_archived, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -155,13 +233,14 @@ export class SplitwiseSyncService implements ISplitwiseCloudSyncService {
               g.currency || 'INR',
               g.isArchived ? 1 : 0,
               g.createdAt,
-              g.updatedAt ?? g.createdAt,
+              updatedAt,
             ]
           );
         }
 
         // Upsert group members
         for (const gm of payload.groupMembers || []) {
+          if (skippedGroupIds.has(gm.groupId)) continue;
           await db.runAsync(
             `INSERT INTO splitwise_group_members (id, group_id, person_id, role, joined_at)
              VALUES (?, ?, ?, ?, ?)
@@ -173,6 +252,15 @@ export class SplitwiseSyncService implements ISplitwiseCloudSyncService {
 
         // Upsert expenses
         for (const e of payload.expenses || []) {
+          const updatedAt = e.updatedAt ?? e.createdAt;
+          const existing = await db.getFirstAsync<{ updated_at: string | null; created_at: string }>(
+            'SELECT updated_at, created_at FROM splitwise_expenses WHERE id = ?',
+            [e.id]
+          );
+          if (!shouldApplyIncoming(existing, updatedAt)) {
+            skippedExpenseIds.add(e.id);
+            continue;
+          }
           await db.runAsync(
             `INSERT INTO splitwise_expenses (id, description, amount, currency, category, date, payer_id, group_id, split_type, notes, receipt_url, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -199,13 +287,14 @@ export class SplitwiseSyncService implements ISplitwiseCloudSyncService {
               e.notes ?? null,
               e.receiptUrl ?? null,
               e.createdAt,
-              e.updatedAt ?? e.createdAt,
+              updatedAt,
             ]
           );
         }
 
         // Upsert expense splits
         for (const es of payload.expenseSplits || []) {
+          if (es.expenseId && skippedExpenseIds.has(es.expenseId)) continue;
           await db.runAsync(
             `INSERT INTO splitwise_expense_splits (id, expense_id, person_id, paid_amount, owed_amount, percentage, shares, is_paid, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -499,25 +588,70 @@ export class SplitwiseSyncService implements ISplitwiseCloudSyncService {
           // Upsert server people
           if (Array.isArray(response.people)) {
             for (const p of response.people) {
+              const normEmail = p.email?.trim().toLowerCase() || undefined;
+              const isSelf = p.id === CURRENT_USER_ID || (!!normEmail && !!myEmail && normEmail === myEmail);
+              if (isSelf) {
+                resolvedPersonCache.set(`${p.id}|${normEmail || ''}`, CURRENT_USER_ID);
+                resolvedPersonCache.set(`${p.id}|`, CURRENT_USER_ID);
+                continue;
+              }
               if (p.isDeleted) {
                 await db.runAsync('DELETE FROM splitwise_group_members WHERE person_id = ?', [p.id]);
                 await db.runAsync('DELETE FROM splitwise_expense_splits WHERE person_id = ?', [p.id]);
                 await db.runAsync('DELETE FROM splitwise_debts WHERE person_id = ?', [p.id]);
                 await db.runAsync('DELETE FROM splitwise_settlements WHERE person_id = ?', [p.id]);
                 await db.runAsync('DELETE FROM splitwise_people WHERE id = ?', [p.id]);
+                serverAppliedCount.people++;
               } else {
-                await db.runAsync(
-                  `INSERT INTO splitwise_people (id, name, email, phone, notes, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(id) DO UPDATE SET
-                     name = excluded.name,
-                     email = excluded.email,
-                     phone = excluded.phone,
-                     notes = excluded.notes;`,
-                  [p.id, p.name, p.email ?? null, p.phone ?? null, p.notes ?? null, p.createdAt || new Date().toISOString()]
-                );
+                const nowIso = new Date().toISOString();
+                const createdAt = p.createdAt || nowIso;
+                const updatedAt = p.updatedAt || createdAt;
+                let existingByEmail: { id: string; updated_at: string | null; created_at: string } | null = null;
+                if (normEmail) {
+                  existingByEmail = await db.getFirstAsync<{
+                    id: string;
+                    updated_at: string | null;
+                    created_at: string;
+                  }>(
+                    'SELECT id, updated_at, created_at FROM splitwise_people WHERE LOWER(email) = ? AND id != ?',
+                    [normEmail, CURRENT_USER_ID]
+                  );
+                }
+                if (existingByEmail) {
+                  if (shouldApplyIncoming(existingByEmail, updatedAt)) {
+                    await db.runAsync(
+                      `UPDATE splitwise_people
+                       SET name = ?, email = ?, phone = ?, notes = ?, updated_at = ?
+                       WHERE id = ?`,
+                      [p.name, normEmail ?? null, p.phone ?? null, p.notes ?? null, updatedAt, existingByEmail.id]
+                    );
+                    serverAppliedCount.people++;
+                  }
+                  resolvedPersonCache.set(`${p.id}|${normEmail || ''}`, existingByEmail.id);
+                  resolvedPersonCache.set(`${p.id}|`, existingByEmail.id);
+                } else {
+                  const existingById = await db.getFirstAsync<{
+                    updated_at: string | null;
+                    created_at: string;
+                  }>('SELECT updated_at, created_at FROM splitwise_people WHERE id = ?', [p.id]);
+                  if (shouldApplyIncoming(existingById, updatedAt)) {
+                    await db.runAsync(
+                      `INSERT INTO splitwise_people (id, name, email, phone, notes, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(id) DO UPDATE SET
+                         name = excluded.name,
+                         email = excluded.email,
+                         phone = excluded.phone,
+                         notes = excluded.notes,
+                         updated_at = excluded.updated_at;`,
+                      [p.id, p.name, normEmail ?? null, p.phone ?? null, p.notes ?? null, createdAt, updatedAt]
+                    );
+                    serverAppliedCount.people++;
+                  }
+                  resolvedPersonCache.set(`${p.id}|${normEmail || ''}`, p.id);
+                  resolvedPersonCache.set(`${p.id}|`, p.id);
+                }
               }
-              serverAppliedCount.people++;
             }
           }
 
@@ -526,26 +660,37 @@ export class SplitwiseSyncService implements ISplitwiseCloudSyncService {
             for (const d of response.debts) {
               if (d.isDeleted) {
                 await db.runAsync('DELETE FROM splitwise_debts WHERE id = ?', [d.id]);
+                serverAppliedCount.debts++;
               } else {
-                const localPersonId = await resolveLocalPersonId(
-                  d.personId,
-                  d.friendEmail ?? undefined,
-                  undefined,
-                  d.createdAt
-                );
-                await db.runAsync(
-                  `INSERT INTO splitwise_debts (id, person_id, amount, type, description, friend_email, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(id) DO UPDATE SET
-                     person_id = excluded.person_id,
-                     amount = excluded.amount,
-                     type = excluded.type,
-                     description = excluded.description,
-                     friend_email = excluded.friend_email;`,
-                  [d.id, localPersonId, d.amount, d.type, d.description, d.friendEmail ?? null, d.createdAt || new Date().toISOString()]
-                );
+                const nowIso = new Date().toISOString();
+                const createdAt = d.createdAt || nowIso;
+                const updatedAt = d.updatedAt || createdAt;
+                const existingDebt = await db.getFirstAsync<{
+                  updated_at: string | null;
+                  created_at: string;
+                }>('SELECT updated_at, created_at FROM splitwise_debts WHERE id = ?', [d.id]);
+                if (shouldApplyIncoming(existingDebt, updatedAt)) {
+                  const localPersonId = await resolveLocalPersonId(
+                    d.personId,
+                    d.friendEmail ?? undefined,
+                    undefined,
+                    createdAt
+                  );
+                  await db.runAsync(
+                    `INSERT INTO splitwise_debts (id, person_id, amount, type, description, friend_email, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                     ON CONFLICT(id) DO UPDATE SET
+                       person_id = excluded.person_id,
+                       amount = excluded.amount,
+                       type = excluded.type,
+                       description = excluded.description,
+                       friend_email = excluded.friend_email,
+                       updated_at = excluded.updated_at;`,
+                    [d.id, localPersonId, d.amount, d.type, d.description, d.friendEmail ?? null, createdAt, updatedAt]
+                  );
+                  serverAppliedCount.debts++;
+                }
               }
-              serverAppliedCount.debts++;
             }
           }
 
@@ -554,36 +699,48 @@ export class SplitwiseSyncService implements ISplitwiseCloudSyncService {
             for (const s of response.settlements) {
               if (s.isDeleted) {
                 await db.runAsync('DELETE FROM splitwise_settlements WHERE id = ?', [s.id]);
+                serverAppliedCount.settlements++;
               } else {
-                const localPersonId = await resolveLocalPersonId(
-                  s.personId,
-                  s.friendEmail,
-                  undefined,
-                  s.createdAt
-                );
-                await db.runAsync(
-                  `INSERT INTO splitwise_settlements (id, person_id, amount, description, settlement_type, friend_email, group_id, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(id) DO UPDATE SET
-                     person_id = excluded.person_id,
-                     amount = excluded.amount,
-                     description = excluded.description,
-                     settlement_type = excluded.settlement_type,
-                     friend_email = excluded.friend_email,
-                     group_id = excluded.group_id;`,
-                  [
-                    s.id,
-                    localPersonId,
-                    s.amount,
-                    s.description ?? null,
-                    s.settlementType || 'THEY_PAID',
-                    s.friendEmail ?? null,
-                    s.groupId ?? null,
-                    s.createdAt || new Date().toISOString(),
-                  ]
-                );
+                const nowIso = new Date().toISOString();
+                const createdAt = s.createdAt || nowIso;
+                const updatedAt = s.updatedAt || createdAt;
+                const existingSettlement = await db.getFirstAsync<{
+                  updated_at: string | null;
+                  created_at: string;
+                }>('SELECT updated_at, created_at FROM splitwise_settlements WHERE id = ?', [s.id]);
+                if (shouldApplyIncoming(existingSettlement, updatedAt)) {
+                  const localPersonId = await resolveLocalPersonId(
+                    s.personId,
+                    s.friendEmail,
+                    undefined,
+                    createdAt
+                  );
+                  await db.runAsync(
+                    `INSERT INTO splitwise_settlements (id, person_id, amount, description, settlement_type, friend_email, group_id, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     ON CONFLICT(id) DO UPDATE SET
+                       person_id = excluded.person_id,
+                       amount = excluded.amount,
+                       description = excluded.description,
+                       settlement_type = excluded.settlement_type,
+                       friend_email = excluded.friend_email,
+                       group_id = excluded.group_id,
+                       updated_at = excluded.updated_at;`,
+                    [
+                      s.id,
+                      localPersonId,
+                      s.amount,
+                      s.description ?? null,
+                      s.settlementType || 'THEY_PAID',
+                      s.friendEmail ?? null,
+                      s.groupId ?? null,
+                      createdAt,
+                      updatedAt,
+                    ]
+                  );
+                  serverAppliedCount.settlements++;
+                }
               }
-              serverAppliedCount.settlements++;
             }
           }
 
@@ -596,68 +753,77 @@ export class SplitwiseSyncService implements ISplitwiseCloudSyncService {
                    WHERE expense_id IN (SELECT id FROM splitwise_expenses WHERE group_id = ?)`,
                   [g.id]
                 );
+                await db.runAsync('DELETE FROM splitwise_settlements WHERE group_id = ?', [g.id]);
                 await db.runAsync('DELETE FROM splitwise_expenses WHERE group_id = ?', [g.id]);
                 await db.runAsync('DELETE FROM splitwise_group_members WHERE group_id = ?', [g.id]);
                 await db.runAsync('DELETE FROM splitwise_groups WHERE id = ?', [g.id]);
+                serverAppliedCount.groups++;
               } else {
                 const nowIso = new Date().toISOString();
-                await db.runAsync(
-                  `INSERT INTO splitwise_groups (id, name, description, icon, category, currency, is_archived, sync_status, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?)
-                   ON CONFLICT(id) DO UPDATE SET
-                     name = excluded.name,
-                     description = excluded.description,
-                     icon = excluded.icon,
-                     category = excluded.category,
-                     currency = excluded.currency,
-                     is_archived = excluded.is_archived,
-                     sync_status = 'SYNCED',
-                     updated_at = excluded.updated_at;`,
-                  [
-                    g.id,
-                    g.name ?? 'Group',
-                    g.description ?? null,
-                    g.icon ?? null,
-                    g.category ?? null,
-                    g.currency || 'INR',
-                    g.isArchived ? 1 : 0,
-                    g.createdAt || nowIso,
-                    g.updatedAt || g.createdAt || nowIso,
-                  ]
-                );
-                const incomingMembers: SplitSyncGroupMemberDTO[] =
-                  Array.isArray(g.members) && g.members.length > 0
-                    ? g.members
-                    : Array.isArray(g.memberIds)
-                      ? g.memberIds.map((pid) => ({ personId: pid, role: 'member' }))
-                      : [];
-                if (incomingMembers.length > 0) {
-                  await db.runAsync('DELETE FROM splitwise_group_members WHERE group_id = ?', [g.id]);
-                  const seenMemberIds = new Set<string>();
-                  for (const m of incomingMembers) {
-                    const localMemberId = await resolveLocalPersonId(
-                      m.personId,
-                      m.email,
-                      m.name,
-                      g.createdAt || nowIso
-                    );
-                    if (seenMemberIds.has(localMemberId)) continue;
-                    seenMemberIds.add(localMemberId);
-                    await db.runAsync(
-                      `INSERT INTO splitwise_group_members (id, group_id, person_id, role, joined_at, sync_status)
-                       VALUES (?, ?, ?, ?, ?, 'SYNCED');`,
-                      [
-                        `${g.id}_${localMemberId}`,
-                        g.id,
-                        localMemberId,
-                        m.role || (localMemberId === CURRENT_USER_ID ? 'admin' : 'member'),
-                        g.createdAt || nowIso,
-                      ]
-                    );
+                const incomingUpdatedAt = g.updatedAt || g.createdAt || nowIso;
+                const existingGroup = await db.getFirstAsync<{
+                  updated_at: string | null;
+                  created_at: string;
+                }>('SELECT updated_at, created_at FROM splitwise_groups WHERE id = ?', [g.id]);
+                if (shouldApplyIncoming(existingGroup, incomingUpdatedAt)) {
+                  await db.runAsync(
+                    `INSERT INTO splitwise_groups (id, name, description, icon, category, currency, is_archived, sync_status, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?)
+                     ON CONFLICT(id) DO UPDATE SET
+                       name = excluded.name,
+                       description = excluded.description,
+                       icon = excluded.icon,
+                       category = excluded.category,
+                       currency = excluded.currency,
+                       is_archived = excluded.is_archived,
+                       sync_status = 'SYNCED',
+                       updated_at = excluded.updated_at;`,
+                    [
+                      g.id,
+                      g.name ?? 'Group',
+                      g.description ?? null,
+                      g.icon ?? null,
+                      g.category ?? null,
+                      g.currency || 'INR',
+                      g.isArchived ? 1 : 0,
+                      g.createdAt || nowIso,
+                      incomingUpdatedAt,
+                    ]
+                  );
+                  const incomingMembers: SplitSyncGroupMemberDTO[] =
+                    Array.isArray(g.members) && g.members.length > 0
+                      ? g.members
+                      : Array.isArray(g.memberIds)
+                        ? g.memberIds.map((pid) => ({ personId: pid, role: 'member' }))
+                        : [];
+                  if (incomingMembers.length > 0) {
+                    await db.runAsync('DELETE FROM splitwise_group_members WHERE group_id = ?', [g.id]);
+                    const seenMemberIds = new Set<string>();
+                    for (const m of incomingMembers) {
+                      const localMemberId = await resolveLocalPersonId(
+                        m.personId,
+                        m.email,
+                        m.name,
+                        g.createdAt || nowIso
+                      );
+                      if (seenMemberIds.has(localMemberId)) continue;
+                      seenMemberIds.add(localMemberId);
+                      await db.runAsync(
+                        `INSERT INTO splitwise_group_members (id, group_id, person_id, role, joined_at, sync_status)
+                         VALUES (?, ?, ?, ?, ?, 'SYNCED');`,
+                        [
+                          `${g.id}_${localMemberId}`,
+                          g.id,
+                          localMemberId,
+                          m.role || (localMemberId === CURRENT_USER_ID ? 'admin' : 'member'),
+                          g.createdAt || nowIso,
+                        ]
+                      );
+                    }
                   }
+                  serverAppliedCount.groups++;
                 }
               }
-              serverAppliedCount.groups++;
             }
           }
 
@@ -667,74 +833,82 @@ export class SplitwiseSyncService implements ISplitwiseCloudSyncService {
               if (e.isDeleted) {
                 await db.runAsync('DELETE FROM splitwise_expense_splits WHERE expense_id = ?', [e.id]);
                 await db.runAsync('DELETE FROM splitwise_expenses WHERE id = ?', [e.id]);
+                serverAppliedCount.expenses++;
               } else {
                 const nowIso = new Date().toISOString();
-                const localPayerId = await resolveLocalPersonId(
-                  e.payerId,
-                  e.payerEmail,
-                  e.payerName,
-                  e.createdAt || nowIso
-                );
-                await db.runAsync(
-                  `INSERT INTO splitwise_expenses (id, description, amount, currency, category, date, payer_id, group_id, split_type, notes, receipt_url, sync_status, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?)
-                   ON CONFLICT(id) DO UPDATE SET
-                     description = excluded.description,
-                     amount = excluded.amount,
-                     currency = excluded.currency,
-                     category = excluded.category,
-                     date = excluded.date,
-                     payer_id = excluded.payer_id,
-                     group_id = excluded.group_id,
-                     split_type = excluded.split_type,
-                     notes = excluded.notes,
-                     receipt_url = excluded.receipt_url,
-                     sync_status = 'SYNCED',
-                     updated_at = excluded.updated_at;`,
-                  [
-                    e.id,
-                    e.description ?? 'Expense',
-                    e.amount ?? 0,
-                    e.currency || 'INR',
-                    e.category ?? null,
-                    e.date || e.createdAt || nowIso,
-                    localPayerId,
-                    e.groupId ?? null,
-                    e.splitType || 'EQUAL',
-                    e.notes ?? null,
-                    e.receiptUrl ?? null,
-                    e.createdAt || nowIso,
-                    e.updatedAt || e.createdAt || nowIso,
-                  ]
-                );
-                if (Array.isArray(e.splits)) {
-                  await db.runAsync('DELETE FROM splitwise_expense_splits WHERE expense_id = ?', [e.id]);
-                  for (const sp of e.splits) {
-                    const localSplitPersonId = await resolveLocalPersonId(
-                      sp.personId,
-                      sp.personEmail,
-                      sp.personName,
-                      sp.createdAt || e.createdAt || nowIso
-                    );
-                    await db.runAsync(
-                      `INSERT INTO splitwise_expense_splits (id, expense_id, person_id, paid_amount, owed_amount, percentage, shares, is_paid, created_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-                      [
-                        sp.id || `${e.id}_${localSplitPersonId}`,
-                        e.id,
-                        localSplitPersonId,
-                        sp.paidAmount ?? 0,
-                        sp.owedAmount ?? 0,
-                        sp.percentage ?? null,
-                        sp.shares ?? null,
-                        sp.isPaid ? 1 : 0,
-                        sp.createdAt || e.createdAt || nowIso,
-                      ]
-                    );
+                const incomingUpdatedAt = e.updatedAt || e.createdAt || nowIso;
+                const existingExpense = await db.getFirstAsync<{
+                  updated_at: string | null;
+                  created_at: string;
+                }>('SELECT updated_at, created_at FROM splitwise_expenses WHERE id = ?', [e.id]);
+                if (shouldApplyIncoming(existingExpense, incomingUpdatedAt)) {
+                  const localPayerId = await resolveLocalPersonId(
+                    e.payerId,
+                    e.payerEmail,
+                    e.payerName,
+                    e.createdAt || nowIso
+                  );
+                  await db.runAsync(
+                    `INSERT INTO splitwise_expenses (id, description, amount, currency, category, date, payer_id, group_id, split_type, notes, receipt_url, sync_status, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?)
+                     ON CONFLICT(id) DO UPDATE SET
+                       description = excluded.description,
+                       amount = excluded.amount,
+                       currency = excluded.currency,
+                       category = excluded.category,
+                       date = excluded.date,
+                       payer_id = excluded.payer_id,
+                       group_id = excluded.group_id,
+                       split_type = excluded.split_type,
+                       notes = excluded.notes,
+                       receipt_url = excluded.receipt_url,
+                       sync_status = 'SYNCED',
+                       updated_at = excluded.updated_at;`,
+                    [
+                      e.id,
+                      e.description ?? 'Expense',
+                      e.amount ?? 0,
+                      e.currency || 'INR',
+                      e.category ?? null,
+                      e.date || e.createdAt || nowIso,
+                      localPayerId,
+                      e.groupId ?? null,
+                      e.splitType || 'EQUAL',
+                      e.notes ?? null,
+                      e.receiptUrl ?? null,
+                      e.createdAt || nowIso,
+                      incomingUpdatedAt,
+                    ]
+                  );
+                  if (Array.isArray(e.splits)) {
+                    await db.runAsync('DELETE FROM splitwise_expense_splits WHERE expense_id = ?', [e.id]);
+                    for (const sp of e.splits) {
+                      const localSplitPersonId = await resolveLocalPersonId(
+                        sp.personId,
+                        sp.personEmail,
+                        sp.personName,
+                        sp.createdAt || e.createdAt || nowIso
+                      );
+                      await db.runAsync(
+                        `INSERT INTO splitwise_expense_splits (id, expense_id, person_id, paid_amount, owed_amount, percentage, shares, is_paid, created_at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+                        [
+                          sp.id || `${e.id}_${localSplitPersonId}`,
+                          e.id,
+                          localSplitPersonId,
+                          sp.paidAmount ?? 0,
+                          sp.owedAmount ?? 0,
+                          sp.percentage ?? null,
+                          sp.shares ?? null,
+                          sp.isPaid ? 1 : 0,
+                          sp.createdAt || e.createdAt || nowIso,
+                        ]
+                      );
+                    }
                   }
+                  serverAppliedCount.expenses++;
                 }
               }
-              serverAppliedCount.expenses++;
             }
           }
         });

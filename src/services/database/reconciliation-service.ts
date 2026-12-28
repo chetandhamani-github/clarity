@@ -243,10 +243,13 @@ export async function createBalanceAdjustmentEntry(
   accountId: string,
   discrepancyAmount: number
 ): Promise<Transaction> {
+  if (!Number.isFinite(discrepancyAmount) || Math.abs(discrepancyAmount) < 0.01) {
+    throw new Error('Account balance is already reconciled');
+  }
   // If discrepancy < 0 (ledger < statement), income is required to bring ledger up.
   // If discrepancy > 0 (ledger > statement), expense is required to bring ledger down.
   const isIncome = discrepancyAmount < 0;
-  const absAmount = Math.abs(discrepancyAmount);
+  const absAmount = Math.round(Math.abs(discrepancyAmount) * 100) / 100;
 
   return insertTransaction(
     {
@@ -254,7 +257,7 @@ export async function createBalanceAdjustmentEntry(
       amount: absAmount,
       type: isIncome ? 'income' : 'expense',
       merchant: 'Balance Reconciliation',
-      category: 'Adjustment',
+      category: isIncome ? 'Other Income' : 'Other',
       date: new Date().toISOString(),
       isRecurring: false,
       note: 'Reconciled ledger with bank statement balance',

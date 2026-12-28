@@ -395,7 +395,7 @@ export function SplitwiseHomeScreen({ isMainTab = false }: SplitwiseHomeScreenPr
                 adjustsFontSizeToFit
               >
                 {isNetOwed ? '+' : ''}
-                {formatCurrencyPrivacy(netBalance, hideBalances)}
+                {formatCurrencyPrivacy(netBalance, false, hideBalances)}
               </Text>
             </View>
 
@@ -429,7 +429,7 @@ export function SplitwiseHomeScreen({ isMainTab = false }: SplitwiseHomeScreenPr
                 numberOfLines={1}
                 adjustsFontSizeToFit
               >
-                +{formatCurrencyPrivacy(overallSummary.remainingReceivable, hideBalances)}
+                +{formatCurrencyPrivacy(overallSummary.remainingReceivable, false, hideBalances)}
               </Text>
               <Text style={[styles.metricSubtext, { color: colors.onSurfaceVariant }]} numberOfLines={1}>
                 Owed to you
@@ -451,7 +451,7 @@ export function SplitwiseHomeScreen({ isMainTab = false }: SplitwiseHomeScreenPr
                 numberOfLines={1}
                 adjustsFontSizeToFit
               >
-                -{formatCurrencyPrivacy(overallSummary.remainingPayable, hideBalances)}
+                -{formatCurrencyPrivacy(overallSummary.remainingPayable, false, hideBalances)}
               </Text>
               <Text style={[styles.metricSubtext, { color: colors.onSurfaceVariant }]} numberOfLines={1}>
                 You owe
@@ -960,7 +960,7 @@ export function SplitwiseHomeScreen({ isMainTab = false }: SplitwiseHomeScreenPr
                     ]}
                   >
                     {act.activityType === 'debt' ? (act.debtType === 'OWE_ME' ? '+' : '-') : ''}
-                    {formatCurrencyPrivacy(act.amount, hideBalances)}
+                    {formatCurrencyPrivacy(act.amount, false, hideBalances)}
                   </Text>
                 </View>
               </React.Fragment>
@@ -1191,7 +1191,7 @@ function PersonCard({ balance, hideBalances, onPress, onSettlePress }: PersonCar
             </View>
             {balance.totalSettled > 0 && (
               <Text style={[styles.settledSubtext, { color: colors.onSurfaceVariant }]}>
-                · Settled {formatCurrencyPrivacy(balance.totalSettled, hideBalances)}
+                · Settled {formatCurrencyPrivacy(balance.totalSettled, false, hideBalances)}
               </Text>
             )}
           </View>
@@ -1201,7 +1201,7 @@ function PersonCard({ balance, hideBalances, onPress, onSettlePress }: PersonCar
       <View style={styles.personCardRight}>
         <Text style={[styles.balanceAmount, { color: badgeColor }]}>
           {isOwedToMe ? '+' : isYouOwe ? '-' : ''}
-          {formatCurrencyPrivacy(Math.abs(balance.netBalance), hideBalances)}
+          {formatCurrencyPrivacy(Math.abs(balance.netBalance), false, hideBalances)}
         </Text>
 
         {!isSettled && (

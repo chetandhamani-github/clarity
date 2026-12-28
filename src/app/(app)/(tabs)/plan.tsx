@@ -1,14 +1,11 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useCallback } from 'react';
 import {
   View,
   StyleSheet,
   ScrollView,
   TouchableOpacity,
-  Modal,
-  TextInput,
-  KeyboardAvoidingView,
-  Platform,
 } from 'react-native';
+import { CategoryCapModal } from '@/components/budget/CategoryCapModal';
 import { Text, Header, PlanSkeleton, useToast } from '@/components/ui';
 import { typography, useTheme, ThemeColors } from '@/theme';
 import { MaterialIcons } from '@expo/vector-icons';
@@ -21,9 +18,26 @@ import {
   useCreateCategory,
 } from '@/hooks/use-budget';
 import { useMonthlyBillSummary } from '@/hooks/use-bills';
-import { formatCurrency, getCurrencySymbol } from '@/utils/format';
+import { useAppStore } from '@/store/use-app-store';
+import { shiftMonthYear } from '@/utils/category-analytics';
+import { formatCurrencyPrivacy } from '@/utils/format';
 import { getCategoryIcon } from '@/utils/icons';
 import type { BucketType, CategorySpending } from '@/types';
+
+const BUCKET_COLORS: Record<BucketType, string> = {
+  needs: '#3B82F6',
+  wants: '#EC4899',
+  savings: '#10B981',
+};
+
+function getCategorySortTier(cat: CategorySpending): number {
+  const hasLimit = cat.limit > 0;
+  if (hasLimit && cat.spent > cat.limit) return 0;
+  if (hasLimit && cat.spent / cat.limit >= 0.8) return 1;
+  if (cat.spent > 0) return 2;
+  if (hasLimit) return 3;
+  return 4;
+}
 
 interface PlanScreenProps {
   showBack?: boolean;
@@ -36,51 +50,85 @@ export default function PlanScreen({ showBack = false }: PlanScreenProps = {}) {
   const router = useRouter();
 
   const { showToast } = useToast();
+  const hideBalances = useAppStore((state) => state.hideBalances);
   const updateCategoryMutation = useUpdateCategory();
   const createCategoryMutation = useCreateCategory();
 
-  const [activeCategoryFilter, setActiveCategoryFilter] = useState<'all' | BucketType>('all');
-  const [selectedCategoryForCap, setSelectedCategoryForCap] = useState<CategorySpending | null>(null);
-  const [capModalVisible, setCapModalVisible] = useState(false);
-  const [capInputAmount, setCapInputAmount] = useState('');
+  const scrollViewRef = useRef<ScrollView>(null);
+  const categorySectionYRef = useRef<number>(0);
 
-  const now = new Date();
+  const now = useMemo(() => new Date(), []);
   const currentMonth = now.getMonth() + 1;
   const currentYear = now.getFullYear();
-  const daysInMonth = new Date(currentYear, currentMonth, 0).getDate();
-  const daysRemaining = daysInMonth - now.getDate();
 
-  const monthName = now.toLocaleString('default', { month: 'long' });
+  const [selectedPeriod, setSelectedPeriod] = useState({
+    month: currentMonth,
+    year: currentYear,
+  });
+  const [activeCategoryFilter, setActiveCategoryFilter] = useState<'all' | BucketType>('all');
+  const [showUnusedCategories, setShowUnusedCategories] = useState(false);
+  const [selectedCategoryForCap, setSelectedCategoryForCap] = useState<CategorySpending | null>(null);
+  const [capModalVisible, setCapModalVisible] = useState(false);
 
-  const { plan, isLoading: planLoading, refetch: refetchPlan } = useBudgetPlan();
+  const selectedMonth = selectedPeriod.month;
+  const selectedYear = selectedPeriod.year;
+  const isCurrentMonth = selectedMonth === currentMonth && selectedYear === currentYear;
+  const prevPeriod = useMemo(
+    () => shiftMonthYear(selectedMonth, selectedYear, -1),
+    [selectedMonth, selectedYear]
+  );
+
+  const daysInMonth = new Date(selectedYear, selectedMonth, 0).getDate();
+  const daysRemaining = isCurrentMonth ? Math.max(0, daysInMonth - now.getDate()) : 0;
+
+  const monthName = new Date(selectedYear, selectedMonth - 1, 1).toLocaleString('default', {
+    month: 'long',
+  });
+  const periodLabel = isCurrentMonth
+    ? 'this month'
+    : `in ${new Date(selectedYear, selectedMonth - 1, 1).toLocaleString('default', { month: 'short' })}`;
+
+  const { plan, isLoading: planLoading, refetch: refetchPlan } = useBudgetPlan(
+    selectedMonth,
+    selectedYear
+  );
   const {
     spending,
     isLoading: spendingLoading,
     refetch: refetchSpending,
-  } = useCategorySpending(currentMonth, currentYear);
-  const { data: billSummary } = useMonthlyBillSummary(currentMonth, currentYear);
+  } = useCategorySpending(selectedMonth, selectedYear);
+  const { spending: prevSpending, refetch: refetchPrevSpending } = useCategorySpending(
+    prevPeriod.month,
+    prevPeriod.year
+  );
+  const { data: billSummary } = useMonthlyBillSummary(selectedMonth, selectedYear);
 
   useFocusEffect(
-    React.useCallback(() => {
+    useCallback(() => {
       refetchPlan();
       refetchSpending();
-    }, [refetchPlan, refetchSpending])
+      refetchPrevSpending();
+    }, [refetchPlan, refetchSpending, refetchPrevSpending])
   );
 
   const isLoading = planLoading || spendingLoading;
 
   // Calculate totals from spending
   const totals = useMemo(() => {
-    if (!plan) return { needsSpent: 0, wantsSpent: 0, savingsSpent: 0, totalSpent: 0 };
+    if (!plan) {
+      return { needsSpent: 0, wantsSpent: 0, savingsSpent: 0, totalSpent: 0, totalCaps: 0 };
+    }
 
     let needsSpent = 0;
     let wantsSpent = 0;
     let savingsSpent = 0;
+    let totalCaps = 0;
 
     spending.forEach((cat) => {
       if (cat.bucketType === 'needs') needsSpent += cat.spent;
       if (cat.bucketType === 'wants') wantsSpent += cat.spent;
       if (cat.bucketType === 'savings') savingsSpent += cat.spent;
+      if (cat.limit > 0) totalCaps += cat.limit;
     });
 
     return {
@@ -88,6 +136,7 @@ export default function PlanScreen({ showBack = false }: PlanScreenProps = {}) {
       wantsSpent,
       savingsSpent,
       totalSpent: needsSpent + wantsSpent + savingsSpent,
+      totalCaps,
     };
   }, [plan, spending]);
 
@@ -105,7 +154,9 @@ export default function PlanScreen({ showBack = false }: PlanScreenProps = {}) {
   const remaining = safePlan.monthlyIncome - totals.totalSpent;
 
   const forecast = useMemo(() => {
-    if (!safePlan.monthlyIncome || safePlan.monthlyIncome <= 0 || totals.totalSpent <= 0) return null;
+    if (!isCurrentMonth || !safePlan.monthlyIncome || safePlan.monthlyIncome <= 0 || totals.totalSpent <= 0) {
+      return null;
+    }
     const currentDate = new Date();
     const daysPassed = Math.max(1, currentDate.getDate());
     const totalDays = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0).getDate();
@@ -138,6 +189,7 @@ export default function PlanScreen({ showBack = false }: PlanScreenProps = {}) {
       safeDailySpend: Math.round(safeDailySpend),
     };
   }, [
+    isCurrentMonth,
     safePlan.monthlyIncome,
     totals.totalSpent,
     totals.needsSpent,
@@ -146,16 +198,59 @@ export default function PlanScreen({ showBack = false }: PlanScreenProps = {}) {
     billSummary,
   ]);
 
-  const filteredCategorySpending = useMemo(() => {
-    return spending.filter((cat) => {
+  const sortedCategorySpending = useMemo(() => {
+    const filtered = spending.filter((cat) => {
       if (activeCategoryFilter === 'all') return true;
       return cat.bucketType === activeCategoryFilter;
     });
+
+    return [...filtered].sort((a, b) => {
+      const tierA = getCategorySortTier(a);
+      const tierB = getCategorySortTier(b);
+      if (tierA !== tierB) return tierA - tierB;
+      if (tierA === 0) return (b.spent - b.limit) - (a.spent - a.limit);
+      if (tierA === 1) return b.spent / Math.max(1, b.limit) - a.spent / Math.max(1, a.limit);
+      if (tierA === 2) return b.spent - a.spent;
+      if (tierA === 3) return b.limit - a.limit;
+      return a.category.localeCompare(b.category);
+    });
   }, [spending, activeCategoryFilter]);
+
+  const { primaryCategories, unusedCategories } = useMemo(() => {
+    const primary: CategorySpending[] = [];
+    const unused: CategorySpending[] = [];
+    for (const cat of sortedCategorySpending) {
+      if (cat.spent <= 0 && cat.limit <= 0) {
+        unused.push(cat);
+      } else {
+        primary.push(cat);
+      }
+    }
+    return { primaryCategories: primary, unusedCategories: unused };
+  }, [sortedCategorySpending]);
+
+  const visibleCategories =
+    showUnusedCategories || primaryCategories.length === 0
+      ? sortedCategorySpending
+      : primaryCategories;
+
+  const prevSpendByCategory = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of prevSpending) {
+      map.set(item.category.toLowerCase(), item.spent);
+    }
+    return map;
+  }, [prevSpending]);
 
   if (isLoading) {
     return (
-      <View style={[styles.container, { paddingTop: insets.top }]}>
+      <View
+        style={[
+          styles.container,
+          { paddingTop: insets.top },
+          showBack && { paddingBottom: insets.bottom },
+        ]}
+      >
         <Header
           isMainTab={!showBack}
           showBack={showBack}
@@ -176,10 +271,16 @@ export default function PlanScreen({ showBack = false }: PlanScreenProps = {}) {
     );
   }
 
-  // If no plan, prompt to set one up
+  // If no plan, prompt to set one up (keep month switcher visible when browsing past months)
   if (!plan) {
     return (
-      <View style={[styles.container, { paddingTop: insets.top }]}>
+      <View
+        style={[
+          styles.container,
+          { paddingTop: insets.top },
+          showBack && { paddingBottom: insets.bottom },
+        ]}
+      >
         <Header
           isMainTab={!showBack}
           showBack={showBack}
@@ -196,16 +297,50 @@ export default function PlanScreen({ showBack = false }: PlanScreenProps = {}) {
           rightNode={<View style={styles.iconButton} />}
         />
         <View style={styles.emptyPlanContainer}>
+          <View style={styles.monthSwitcherRow}>
+            <TouchableOpacity
+              style={styles.monthArrowBtn}
+              onPress={() => setSelectedPeriod((prev) => shiftMonthYear(prev.month, prev.year, -1))}
+              accessibilityLabel="Previous month"
+            >
+              <MaterialIcons name="chevron-left" size={20} color={colors.onSurface} />
+            </TouchableOpacity>
+            <Text style={styles.sectionTitle} numberOfLines={1}>
+              {monthName} {selectedYear}
+            </Text>
+            <TouchableOpacity
+              style={[styles.monthArrowBtn, isCurrentMonth && styles.monthArrowDisabled]}
+              disabled={isCurrentMonth}
+              onPress={() => setSelectedPeriod((prev) => shiftMonthYear(prev.month, prev.year, 1))}
+              accessibilityLabel="Next month"
+            >
+              <MaterialIcons
+                name="chevron-right"
+                size={20}
+                color={isCurrentMonth ? colors.outlineVariant : colors.onSurface}
+              />
+            </TouchableOpacity>
+          </View>
           <View style={styles.emptyPlanIconWrap}>
             <MaterialIcons name="account-balance-wallet" size={44} color={colors.primary} />
           </View>
           <Text style={styles.emptyPlanTitle}>
-            No Budget Plan Set
+            {isCurrentMonth ? 'No Budget Plan Set' : `No Plan for ${monthName}`}
           </Text>
           <Text style={styles.emptyPlanSubtitle}>
-            Set up your monthly income and allocation to start tracking your budget.
+            {isCurrentMonth
+              ? 'Set up your monthly income and allocation to start tracking your budget.'
+              : 'No budget plan existed for this month yet. Switch months above or set up a plan.'}
           </Text>
-          <TouchableOpacity style={styles.editBtn} onPress={() => router.navigate('/budget-setup')}>
+          <TouchableOpacity
+            style={styles.editBtn}
+            onPress={() =>
+              router.navigate({
+                pathname: '/budget-setup',
+                params: { month: String(selectedMonth), year: String(selectedYear) },
+              })
+            }
+          >
             <Text style={styles.editBtnText}>Set Up Budget</Text>
           </TouchableOpacity>
         </View>
@@ -215,24 +350,46 @@ export default function PlanScreen({ showBack = false }: PlanScreenProps = {}) {
 
   const handleOpenCapModal = (cat: CategorySpending) => {
     setSelectedCategoryForCap(cat);
-    setCapInputAmount(cat.limit > 0 ? cat.limit.toString() : '');
     setCapModalVisible(true);
   };
 
-  const handleSaveCap = () => {
-    if (!selectedCategoryForCap) return;
-    const num = parseFloat(capInputAmount) || 0;
+  const handleOpenCategoryDetails = (cat: CategorySpending) => {
+    router.navigate({
+      pathname: '/(app)/category-details',
+      params: {
+        category: cat.category,
+        month: String(selectedMonth),
+        year: String(selectedYear),
+      },
+    });
+  };
 
-    if (selectedCategoryForCap.id) {
+  const handleBucketCardPress = (bucket: BucketType) => {
+    setActiveCategoryFilter((prev) => (prev === bucket ? 'all' : bucket));
+    setShowUnusedCategories(false);
+    const y = Math.max(0, categorySectionYRef.current - 12);
+    scrollViewRef.current?.scrollTo({ y, animated: true });
+  };
+
+  const handleOpenManageCategories = () => {
+    router.navigate({
+      pathname: '/(app)/manage-categories',
+      params: activeCategoryFilter !== 'all' ? { bucket: activeCategoryFilter } : {},
+    });
+  };
+
+  const handleSaveCap = (cat: CategorySpending, amount: number) => {
+    if (updateCategoryMutation.isPending || createCategoryMutation.isPending) return;
+    if (cat.id) {
       updateCategoryMutation.mutate(
-        selectedCategoryForCap.id,
-        { limit: num },
+        cat.id,
+        { limit: amount },
         {
           onSuccess: () => {
             showToast(
-              num > 0
-                ? `Budget cap for ${selectedCategoryForCap.category} set to ${formatCurrency(num)}`
-                : `Budget cap removed for ${selectedCategoryForCap.category}`,
+              amount > 0
+                ? `Budget cap for ${cat.category} set to ${formatCurrencyPrivacy(amount, false, hideBalances)}`
+                : `Budget cap removed for ${cat.category}`,
               'success'
             );
             setCapModalVisible(false);
@@ -244,16 +401,17 @@ export default function PlanScreen({ showBack = false }: PlanScreenProps = {}) {
     } else {
       createCategoryMutation.mutate(
         {
-          name: selectedCategoryForCap.category,
-          bucketType: selectedCategoryForCap.bucketType || 'wants',
-          limit: num,
-          icon: selectedCategoryForCap.icon || 'category',
+          name: cat.category,
+          kind: 'expense',
+          bucketType: cat.bucketType || 'wants',
+          limit: amount,
+          icon: cat.icon || getCategoryIcon(cat.category),
           sortOrder: 99,
         },
         {
           onSuccess: () => {
             showToast(
-              `Budget cap for ${selectedCategoryForCap.category} set to ${formatCurrency(num)}`,
+              `Budget cap for ${cat.category} set to ${formatCurrencyPrivacy(amount, false, hideBalances)}`,
               'success'
             );
             setCapModalVisible(false);
@@ -265,17 +423,18 @@ export default function PlanScreen({ showBack = false }: PlanScreenProps = {}) {
     }
   };
 
-  const handleRemoveCap = () => {
-    if (!selectedCategoryForCap || !selectedCategoryForCap.id) {
+  const handleRemoveCap = (cat: CategorySpending) => {
+    if (updateCategoryMutation.isPending || createCategoryMutation.isPending) return;
+    if (!cat.id) {
       setCapModalVisible(false);
       return;
     }
     updateCategoryMutation.mutate(
-      selectedCategoryForCap.id,
+      cat.id,
       { limit: 0 },
       {
         onSuccess: () => {
-          showToast(`Budget cap removed for ${selectedCategoryForCap.category}`, 'info');
+          showToast(`Budget cap removed for ${cat.category}`, 'info');
           setCapModalVisible(false);
           setSelectedCategoryForCap(null);
           refetchSpending();
@@ -312,669 +471,613 @@ export default function PlanScreen({ showBack = false }: PlanScreenProps = {}) {
       />
 
       <ScrollView
+        ref={scrollViewRef}
         style={styles.flex1}
         contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + 120 }]}
         showsVerticalScrollIndicator={false}
       >
-        {isLoading ? (
-          <PlanSkeleton />
-        ) : (
-          <>
-            {/* Section Header */}
-            <View style={styles.sectionHeader}>
-              <View>
-                <Text style={styles.sectionTitle}>{monthName} Plan</Text>
-                <Text style={styles.sectionSubtitle}>{daysRemaining} days remaining</Text>
-              </View>
-              <TouchableOpacity style={styles.editBtn} onPress={() => router.navigate('/budget-setup')}>
-                <Text style={styles.editBtnText}>Edit Allocation</Text>
-              </TouchableOpacity>
-            </View>
-
-            {/* Summary Cards Grid */}
-            <View style={styles.summaryGrid}>
-              <View style={styles.summaryCard}>
-                <Text style={styles.summaryLabel} numberOfLines={1}>Monthly Income</Text>
-                <Text style={styles.summaryValue} numberOfLines={1} adjustsFontSizeToFit>{formatCurrency(safePlan.monthlyIncome)}</Text>
-              </View>
-
-              <View style={styles.summaryCard}>
-                <Text style={styles.summaryLabel} numberOfLines={1}>Allocated</Text>
-                <Text style={styles.summaryValue} numberOfLines={1} adjustsFontSizeToFit>{formatCurrency(safePlan.monthlyIncome)}</Text>
-              </View>
-
-              <View style={styles.summaryCard}>
-                <Text style={styles.summaryLabel} numberOfLines={1}>Spent / Saved</Text>
-                <Text style={styles.summaryValue} numberOfLines={1} adjustsFontSizeToFit>{formatCurrency(totals.totalSpent)}</Text>
-              </View>
-
-              <View style={[styles.summaryCard, styles.summaryCardHighlight]}>
-                <View style={styles.highlightBackground} />
-                <Text style={styles.summaryLabel} numberOfLines={1}>{remaining >= 0 ? 'Remaining' : 'Overspent'}</Text>
-                <Text
-                  style={[
-                    styles.summaryValue,
-                    { color: remaining >= 0 ? colors.primary : colors.error },
-                  ]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                >
-                  {formatCurrency(remaining)}
-                </Text>
-              </View>
-            </View>
-
-            {/* Smart Predictive Burn-Rate Forecast */}
-            {forecast && (
-              <View
-                style={[
-                  styles.forecastCard,
-                  {
-                    borderColor: forecast.isOverbudgetRisk
-                      ? colors.errorContainer
-                      : colors.outlineVariant,
-                  },
-                ]}
-              >
-                <View style={styles.forecastHeader}>
-                  <View style={styles.forecastHeaderLeft}>
-                    <View
-                      style={[
-                        styles.forecastIconBox,
-                        {
-                          backgroundColor: forecast.isOverbudgetRisk
-                            ? colors.errorContainer
-                            : colors.primaryContainer,
-                        },
-                      ]}
-                    >
-                      <MaterialIcons
-                        name={forecast.isOverbudgetRisk ? 'trending-up' : 'auto-awesome'}
-                        size={18}
-                        color={
-                          forecast.isOverbudgetRisk
-                            ? colors.onErrorContainer
-                            : colors.onPrimaryContainer
-                        }
-                      />
-                    </View>
-                    <Text style={styles.forecastTitle}>
-                      {forecast.isOverbudgetRisk ? 'Burn-Rate Alert' : 'Cash-Flow Projection'}
-                    </Text>
-                  </View>
-                  <Text
-                    style={[
-                      styles.forecastBadge,
-                      {
-                        color: forecast.isOverbudgetRisk ? colors.error : colors.primary,
-                      },
-                    ]}
-                  >
-                    {forecast.daysLeft}d left
-                  </Text>
-                </View>
-                <Text style={styles.forecastDesc}>
-                  {forecast.isOverbudgetRisk
-                    ? `At your current pace (${formatCurrency(forecast.dailyBurn)}/day), month-end spend is projected to reach ${formatCurrency(forecast.projectedMonthEnd)} (${formatCurrency(forecast.variance)} over budget). Limit daily spending to ${formatCurrency(forecast.targetDailyPace)} to stay on track.`
-                    : `Spending is well-paced at ${formatCurrency(forecast.dailyBurn)}/day. Projected month-end spend is ${formatCurrency(forecast.projectedMonthEnd)} with estimated savings of ${formatCurrency(Math.abs(forecast.variance))}.`}
-                </Text>
-
-                <View style={styles.forecastMetricsRow}>
-                  <View style={styles.forecastMetricItem}>
-                    <Text style={styles.forecastMetricLabel} numberOfLines={1} adjustsFontSizeToFit>
-                      Daily Burn
-                    </Text>
-                    <Text style={styles.forecastMetricValue} numberOfLines={1} adjustsFontSizeToFit>
-                      {formatCurrency(forecast.dailyBurn)}/d
-                    </Text>
-                  </View>
-                  <View style={styles.forecastMetricDivider} />
-                  <View style={styles.forecastMetricItem}>
-                    <Text style={styles.forecastMetricLabel} numberOfLines={1} adjustsFontSizeToFit>
-                      Safe Today
-                    </Text>
-                    <Text
-                      style={[styles.forecastMetricValue, { color: colors.primary }]}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                    >
-                      {formatCurrency(forecast.safeDailySpend)}/d
-                    </Text>
-                  </View>
-                  <View style={styles.forecastMetricDivider} />
-                  <View style={styles.forecastMetricItem}>
-                    <Text style={styles.forecastMetricLabel} numberOfLines={1} adjustsFontSizeToFit>
-                      Unpaid Bills
-                    </Text>
-                    <Text style={styles.forecastMetricValue} numberOfLines={1} adjustsFontSizeToFit>
-                      {formatCurrency(forecast.unpaidBills)}
-                    </Text>
-                  </View>
-                </View>
-              </View>
-            )}
-
-            {/* Allocation Sections */}
-            <View style={styles.allocationSections}>
-              {/* Needs */}
+        {/* Section Header + Month Switcher */}
+        <View style={styles.sectionHeader}>
+          <View style={styles.flex1}>
+            <View style={styles.monthSwitcherRow}>
               <TouchableOpacity
-                style={styles.allocationCard}
-                onPress={() => router.navigate('/manage-categories')}
+                style={styles.monthArrowBtn}
+                onPress={() => setSelectedPeriod((prev) => shiftMonthYear(prev.month, prev.year, -1))}
+                accessibilityLabel="Previous month"
               >
-                <View style={styles.allocationHeader}>
-                  <View style={styles.allocationHeaderLeft}>
-                    <MaterialIcons name="home" size={24} color="#3B82F6" />
-                    <Text style={styles.allocationTitle}>Needs</Text>
-                  </View>
-                  <Text style={styles.allocationPercent}>{safePlan.needsPercent}%</Text>
-                </View>
-                <View style={styles.progressSection}>
-                  <View style={styles.progressTextRow}>
-                    <Text style={styles.progressLabel}>Spent</Text>
-                    <Text style={styles.progressValue} numberOfLines={1} adjustsFontSizeToFit>
-                      {formatCurrency(totals.needsSpent)} / {formatCurrency(needsLimit)}
-                    </Text>
-                  </View>
-                  <View style={styles.progressBarTrack}>
-                    <View
-                      style={[
-                        styles.progressBarFill,
-                        styles.needsBarFill,
-                        {
-                          width: `${Math.min(100, (totals.needsSpent / Math.max(1, needsLimit)) * 100)}%`,
-                        },
-                      ]}
-                    />
-                  </View>
-                </View>
-
-                {billSummary && billSummary.totalCommitted > 0 && (
-                  <TouchableOpacity
-                    style={styles.committedBillsRow}
-                    onPress={() => router.navigate('/(app)/bills')}
-                  >
-                    <View style={styles.committedBillsLeft}>
-                      <MaterialIcons name="receipt-long" size={16} color={colors.onSurfaceVariant} />
-                      <Text style={styles.committedBillsLabel}>
-                        Committed Bills & Utilities
-                      </Text>
-                    </View>
-                    <Text style={styles.committedBillsAmount}>
-                      {formatCurrency(billSummary.totalCommitted)} →
-                    </Text>
-                  </TouchableOpacity>
-                )}
+                <MaterialIcons name="chevron-left" size={20} color={colors.onSurface} />
               </TouchableOpacity>
-
-              {/* Wants */}
+              <Text style={styles.sectionTitle} numberOfLines={1}>
+                {monthName} {selectedYear !== currentYear ? selectedYear : 'Plan'}
+              </Text>
               <TouchableOpacity
-                style={styles.allocationCard}
-                onPress={() => router.navigate('/manage-categories')}
+                style={[styles.monthArrowBtn, isCurrentMonth && styles.monthArrowDisabled]}
+                disabled={isCurrentMonth}
+                onPress={() => setSelectedPeriod((prev) => shiftMonthYear(prev.month, prev.year, 1))}
+                accessibilityLabel="Next month"
               >
-                <View style={styles.allocationHeader}>
-                  <View style={styles.allocationHeaderLeft}>
-                    <MaterialIcons name="shopping-bag" size={24} color="#EC4899" />
-                    <Text style={styles.allocationTitle}>Wants</Text>
-                  </View>
-                  <Text style={styles.allocationPercent}>{safePlan.wantsPercent}%</Text>
-                </View>
-                <View style={styles.progressSection}>
-                  <View style={styles.progressTextRow}>
-                    <Text style={styles.progressLabel}>Spent</Text>
-                    <Text style={styles.progressValue} numberOfLines={1} adjustsFontSizeToFit>
-                      {formatCurrency(totals.wantsSpent)} / {formatCurrency(wantsLimit)}
-                    </Text>
-                  </View>
-                  <View style={styles.progressBarTrack}>
-                    <View
-                      style={[
-                        styles.progressBarFill,
-                        styles.wantsBarFill,
-                        {
-                          width: `${Math.min(100, (totals.wantsSpent / Math.max(1, wantsLimit)) * 100)}%`,
-                        },
-                      ]}
-                    />
-                  </View>
-                </View>
-              </TouchableOpacity>
-
-              {/* Savings */}
-              <TouchableOpacity
-                style={styles.allocationCard}
-                onPress={() => router.navigate('/manage-categories')}
-              >
-                <View style={styles.allocationHeader}>
-                  <View style={styles.allocationHeaderLeft}>
-                    <MaterialIcons name="savings" size={24} color="#10B981" />
-                    <Text style={styles.allocationTitle}>Savings</Text>
-                  </View>
-                  <Text style={styles.allocationPercent}>{safePlan.savingsPercent}%</Text>
-                </View>
-                <View style={styles.progressSection}>
-                  <View style={styles.progressTextRow}>
-                    <Text style={styles.progressLabel}>Saved</Text>
-                    <Text style={styles.progressValue} numberOfLines={1} adjustsFontSizeToFit>
-                      {formatCurrency(totals.savingsSpent)} / {formatCurrency(savingsLimit)}
-                    </Text>
-                  </View>
-                  <View style={styles.progressBarTrack}>
-                    <View
-                      style={[
-                        styles.progressBarFill,
-                        styles.savingsBarFill,
-                        {
-                          width: `${Math.min(100, (totals.savingsSpent / Math.max(1, savingsLimit)) * 100)}%`,
-                        },
-                      ]}
-                    />
-                  </View>
-                </View>
+                <MaterialIcons
+                  name="chevron-right"
+                  size={20}
+                  color={isCurrentMonth ? colors.outlineVariant : colors.onSurface}
+                />
               </TouchableOpacity>
             </View>
+            <Text style={styles.sectionSubtitle}>
+              {isCurrentMonth ? `${daysRemaining} days remaining` : 'Past month summary'}
+            </Text>
+          </View>
+          <TouchableOpacity style={styles.editBtn} onPress={() => router.navigate('/budget-setup')}>
+            <Text style={styles.editBtnText}>Edit Allocation</Text>
+          </TouchableOpacity>
+        </View>
 
-            {/* Category Micro-Budgets Section */}
-            <View style={styles.categoryBudgetsSection}>
-              <View style={styles.categoryBudgetsHeader}>
-                <View style={styles.flex1}>
-                  <Text style={styles.sectionTitle}>Category Budgets</Text>
-                  <Text style={styles.sectionSubtitle}>
-                    Set spending caps to prevent category overspending
-                  </Text>
-                </View>
-                <TouchableOpacity
-                  style={styles.manageCategoryBtn}
-                  onPress={() => router.navigate('/manage-categories')}
-                >
-                  <Text style={[styles.manageCategoryBtnText, { color: colors.primary }]}>
-                    Manage
-                  </Text>
-                  <MaterialIcons name="chevron-right" size={18} color={colors.primary} />
-                </TouchableOpacity>
-              </View>
+        {/* Summary Cards Grid */}
+        <View style={styles.summaryGrid}>
+          <View style={styles.summaryCard}>
+            <Text style={styles.summaryLabel} numberOfLines={1}>Monthly Income</Text>
+            <Text style={styles.summaryValue} numberOfLines={1} adjustsFontSizeToFit>
+              {formatCurrencyPrivacy(safePlan.monthlyIncome, false, hideBalances)}
+            </Text>
+          </View>
 
-              {/* Bucket Filter Pills */}
-              <View style={styles.filterPillsRow}>
-                {(['all', 'needs', 'wants', 'savings'] as const).map((tab) => {
-                  const isActive = activeCategoryFilter === tab;
-                  const label =
-                    tab === 'all'
-                      ? 'All'
-                      : tab === 'needs'
-                      ? 'Needs (50%)'
-                      : tab === 'wants'
-                      ? 'Wants (30%)'
-                      : 'Savings (20%)';
-                  return (
-                    <TouchableOpacity
-                      key={tab}
-                      style={[
-                        styles.filterPill,
-                        {
-                          backgroundColor: isActive
-                            ? colors.primary
-                            : colors.surfaceContainerLow,
-                          borderColor: isActive
-                            ? colors.primary
-                            : colors.surfaceVariant,
-                        },
-                      ]}
-                      onPress={() => setActiveCategoryFilter(tab)}
-                    >
-                      <Text
-                        style={[
-                          styles.filterPillText,
-                          { color: isActive ? colors.onPrimary : colors.onSurfaceVariant },
-                          isActive ? styles.filterPillTextActive : styles.filterPillTextInactive,
-                        ]}
-                      >
-                        {label}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
+          <View style={styles.summaryCard}>
+            <Text style={styles.summaryLabel} numberOfLines={1}>Category Caps</Text>
+            <Text style={styles.summaryValue} numberOfLines={1} adjustsFontSizeToFit>
+              {totals.totalCaps > 0
+                ? formatCurrencyPrivacy(totals.totalCaps, false, hideBalances)
+                : 'Not set'}
+            </Text>
+          </View>
 
-              {/* Category Spending & Caps List */}
-              <View style={styles.categoryCardsList}>
-                {filteredCategorySpending.length === 0 ? (
-                  <View style={styles.emptyCategoriesBox}>
-                    <MaterialIcons name="category" size={32} color={colors.onSurfaceVariant} />
-                    <Text style={[styles.emptyCategoriesText, { color: colors.onSurfaceVariant }]}>
-                      No categories found in this section
-                    </Text>
-                  </View>
-                ) : (
-                  filteredCategorySpending.map((cat) => {
-                    const bucketColor =
-                      cat.bucketType === 'needs'
-                        ? '#3B82F6'
-                        : cat.bucketType === 'wants'
-                        ? '#EC4899'
-                        : '#10B981';
+          <View style={styles.summaryCard}>
+            <Text style={styles.summaryLabel} numberOfLines={1}>Spent / Saved</Text>
+            <Text style={styles.summaryValue} numberOfLines={1} adjustsFontSizeToFit>
+              {formatCurrencyPrivacy(totals.totalSpent, false, hideBalances)}
+            </Text>
+          </View>
 
-                    const hasLimit = cat.limit > 0;
-                    const percent = hasLimit ? Math.round((cat.spent / cat.limit) * 100) : 0;
-                    const isExceeded = hasLimit && cat.spent > cat.limit;
-                    const isWarning = hasLimit && percent >= 80 && !isExceeded;
-                    const progressFill = hasLimit
-                      ? Math.min(100, (cat.spent / cat.limit) * 100)
-                      : 0;
+          <View style={[styles.summaryCard, styles.summaryCardHighlight]}>
+            <View style={styles.highlightBackground} />
+            <Text style={styles.summaryLabel} numberOfLines={1}>{remaining >= 0 ? 'Remaining' : 'Overspent'}</Text>
+            <Text
+              style={[
+                styles.summaryValue,
+                { color: remaining >= 0 ? colors.primary : colors.error },
+              ]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+            >
+              {formatCurrencyPrivacy(remaining, false, hideBalances)}
+            </Text>
+          </View>
+        </View>
 
-                    const statusColor = isExceeded
-                      ? colors.error
-                      : isWarning
-                      ? '#F59E0B'
-                      : bucketColor;
-
-                    return (
-                      <TouchableOpacity
-                        key={cat.category}
-                        style={[
-                          styles.categorySpendCard,
-                          {
-                            backgroundColor: colors.surfaceContainerLowest,
-                            borderColor: isExceeded
-                              ? colors.error
-                              : isWarning
-                              ? '#F59E0B'
-                              : colors.surfaceVariant,
-                          },
-                        ]}
-                        activeOpacity={0.7}
-                        onPress={() => handleOpenCapModal(cat)}
-                      >
-                        <View style={styles.categoryCardTop}>
-                          <View style={styles.categoryCardLeft}>
-                            <View
-                              style={[
-                                styles.categoryIconCircle,
-                                { backgroundColor: bucketColor + '18' },
-                              ]}
-                            >
-                              <MaterialIcons
-                                name={getCategoryIcon(cat.category) as any}
-                                size={20}
-                                color={bucketColor}
-                              />
-                            </View>
-                            <View style={styles.categoryNameCol}>
-                              <Text style={[styles.categoryNameText, { color: colors.onSurface }]}>
-                                {cat.category}
-                              </Text>
-                              <Text
-                                style={[
-                                  styles.categoryBucketTag,
-                                  { color: bucketColor },
-                                ]}
-                              >
-                                {cat.bucketType.toUpperCase()}
-                              </Text>
-                            </View>
-                          </View>
-
-                          <View style={styles.categoryCardRight}>
-                            <View style={styles.amountRow}>
-                              <Text style={[styles.spentAmountText, { color: colors.onSurface }]} numberOfLines={1}>
-                                {formatCurrency(cat.spent)}
-                              </Text>
-                              {hasLimit && (
-                                <Text
-                                  style={[
-                                    styles.limitAmountText,
-                                    { color: colors.onSurfaceVariant },
-                                  ]}
-                                  numberOfLines={1}
-                                >
-                                  {' / ' + formatCurrency(cat.limit)}
-                                </Text>
-                              )}
-                            </View>
-
-                            {hasLimit ? (
-                              <View
-                                style={[
-                                  styles.statusPill,
-                                  {
-                                    backgroundColor: statusColor + '18',
-                                    borderColor: statusColor + '40',
-                                  },
-                                ]}
-                              >
-                                <Text
-                                  style={[styles.statusPillText, { color: statusColor }]}
-                                  numberOfLines={1}
-                                >
-                                  {isExceeded
-                                    ? `+${formatCurrency(cat.spent - cat.limit)} over`
-                                    : isWarning
-                                    ? `${percent}% near cap`
-                                    : `${formatCurrency(cat.limit - cat.spent)} left`}
-                                </Text>
-                              </View>
-                            ) : (
-                              <View
-                                style={[
-                                  styles.setCapBadge,
-                                  {
-                                    backgroundColor: colors.primaryContainer,
-                                  },
-                                ]}
-                              >
-                                <MaterialIcons
-                                  name="tune"
-                                  size={12}
-                                  color={colors.onPrimaryContainer}
-                                />
-                                <Text
-                                  style={[
-                                    styles.setCapBadgeText,
-                                    { color: colors.onPrimaryContainer },
-                                  ]}
-                                  numberOfLines={1}
-                                >
-                                  Set Cap
-                                </Text>
-                              </View>
-                            )}
-                          </View>
-                        </View>
-
-                        {/* Progress Bar (if limit is configured) */}
-                        {hasLimit ? (
-                          <View style={styles.categoryProgressBarTrack}>
-                            <View
-                              style={[
-                                styles.categoryProgressBarFill,
-                                {
-                                  backgroundColor: statusColor,
-                                  width: `${progressFill}%`,
-                                },
-                              ]}
-                            />
-                          </View>
-                        ) : null}
-                      </TouchableOpacity>
-                    );
-                  })
-                )}
-              </View>
-            </View>
-          </>
-        )}
-      </ScrollView>
-
-      {/* Category Cap Setting Modal */}
-      <Modal
-        visible={capModalVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setCapModalVisible(false)}
-      >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'padding'}
-          style={styles.modalBackdrop}
-        >
-          <TouchableOpacity
-            style={styles.modalBackdropTouch}
-            activeOpacity={1}
-            onPress={() => setCapModalVisible(false)}
-          />
+        {/* Smart Predictive Burn-Rate Forecast (Current month only) */}
+        {forecast && (
           <View
             style={[
-              styles.capModalContainer,
+              styles.forecastCard,
               {
-                backgroundColor: colors.surfaceContainerLowest,
-                paddingBottom: Math.max(insets.bottom, 28) + 20,
+                borderColor: forecast.isOverbudgetRisk
+                  ? colors.errorContainer
+                  : colors.outlineVariant,
               },
             ]}
           >
-            {selectedCategoryForCap && (
-              <>
-                <View style={styles.capModalHeader}>
-                  <View style={styles.capModalTitleRow}>
-                    <View
-                      style={[
-                        styles.categoryIconCircle,
-                        {
-                          backgroundColor:
-                            (selectedCategoryForCap.bucketType === 'needs'
-                              ? '#3B82F6'
-                              : selectedCategoryForCap.bucketType === 'wants'
-                              ? '#EC4899'
-                              : '#10B981') + '18',
-                        },
-                      ]}
-                    >
-                      <MaterialIcons
-                        name={getCategoryIcon(selectedCategoryForCap.category) as any}
-                        size={22}
-                        color={
-                          selectedCategoryForCap.bucketType === 'needs'
-                            ? '#3B82F6'
-                            : selectedCategoryForCap.bucketType === 'wants'
-                            ? '#EC4899'
-                            : '#10B981'
-                        }
-                      />
-                    </View>
-                    <View>
-                      <Text style={[styles.capModalTitle, { color: colors.onSurface }]}>
-                        {selectedCategoryForCap.category}
-                      </Text>
-                      <Text
-                        style={[
-                          styles.capModalSubtitle,
-                          { color: colors.onSurfaceVariant },
-                        ]}
-                      >
-                        Spent this month: {formatCurrency(selectedCategoryForCap.spent)}
-                      </Text>
-                    </View>
-                  </View>
-                  <TouchableOpacity
-                    style={styles.modalCloseBtn}
-                    onPress={() => setCapModalVisible(false)}
-                  >
-                    <MaterialIcons name="close" size={22} color={colors.onSurfaceVariant} />
-                  </TouchableOpacity>
+            <View style={styles.forecastHeader}>
+              <View style={styles.forecastHeaderLeft}>
+                <View
+                  style={[
+                    styles.forecastIconBox,
+                    {
+                      backgroundColor: forecast.isOverbudgetRisk
+                        ? colors.errorContainer
+                        : colors.primaryContainer,
+                    },
+                  ]}
+                >
+                  <MaterialIcons
+                    name={forecast.isOverbudgetRisk ? 'trending-up' : 'auto-awesome'}
+                    size={18}
+                    color={
+                      forecast.isOverbudgetRisk
+                        ? colors.onErrorContainer
+                        : colors.onPrimaryContainer
+                    }
+                  />
                 </View>
+                <Text style={styles.forecastTitle}>
+                  {forecast.isOverbudgetRisk ? 'Burn-Rate Alert' : 'Cash-Flow Projection'}
+                </Text>
+              </View>
+              <Text
+                style={[
+                  styles.forecastBadge,
+                  {
+                    color: forecast.isOverbudgetRisk ? colors.error : colors.primary,
+                  },
+                ]}
+              >
+                {forecast.daysLeft}d left
+              </Text>
+            </View>
+            <Text style={styles.forecastDesc}>
+              {forecast.isOverbudgetRisk
+                ? `At your current pace (${formatCurrencyPrivacy(forecast.dailyBurn, false, hideBalances)}/day), month-end spend is projected to reach ${formatCurrencyPrivacy(forecast.projectedMonthEnd, false, hideBalances)} (${formatCurrencyPrivacy(forecast.variance, false, hideBalances)} over budget). Limit daily spending to ${formatCurrencyPrivacy(forecast.targetDailyPace, false, hideBalances)} to stay on track.`
+                : `Spending is well-paced at ${formatCurrencyPrivacy(forecast.dailyBurn, false, hideBalances)}/day. Projected month-end spend is ${formatCurrencyPrivacy(forecast.projectedMonthEnd, false, hideBalances)} with estimated savings of ${formatCurrencyPrivacy(Math.abs(forecast.variance), false, hideBalances)}.`}
+            </Text>
 
-                {/* Monthly Cap Input */}
-                <View style={styles.inputFieldGroup}>
-                  <Text style={[styles.inputFieldLabel, { color: colors.onSurfaceVariant }]}>
-                    Monthly Spending Cap
+            <View style={styles.forecastMetricsRow}>
+              <View style={styles.forecastMetricItem}>
+                <Text style={styles.forecastMetricLabel} numberOfLines={1} adjustsFontSizeToFit>
+                  Daily Burn
+                </Text>
+                <Text style={styles.forecastMetricValue} numberOfLines={1} adjustsFontSizeToFit>
+                  {formatCurrencyPrivacy(forecast.dailyBurn, false, hideBalances)}/d
+                </Text>
+              </View>
+              <View style={styles.forecastMetricDivider} />
+              <View style={styles.forecastMetricItem}>
+                <Text style={styles.forecastMetricLabel} numberOfLines={1} adjustsFontSizeToFit>
+                  Safe Today
+                </Text>
+                <Text
+                  style={[styles.forecastMetricValue, { color: colors.primary }]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                >
+                  {formatCurrencyPrivacy(forecast.safeDailySpend, false, hideBalances)}/d
+                </Text>
+              </View>
+              <View style={styles.forecastMetricDivider} />
+              <View style={styles.forecastMetricItem}>
+                <Text style={styles.forecastMetricLabel} numberOfLines={1} adjustsFontSizeToFit>
+                  Unpaid Bills
+                </Text>
+                <Text style={styles.forecastMetricValue} numberOfLines={1} adjustsFontSizeToFit>
+                  {formatCurrencyPrivacy(forecast.unpaidBills, false, hideBalances)}
+                </Text>
+              </View>
+            </View>
+          </View>
+        )}
+
+        {/* Allocation Sections — tapping filters & scrolls to that bucket's categories */}
+        <View style={styles.allocationSections}>
+          {/* Needs */}
+          <TouchableOpacity
+            style={[
+              styles.allocationCard,
+              activeCategoryFilter === 'needs' && [styles.allocationCardActive, { borderColor: BUCKET_COLORS.needs }],
+            ]}
+            activeOpacity={0.75}
+            onPress={() => handleBucketCardPress('needs')}
+          >
+            <View style={styles.allocationHeader}>
+              <View style={styles.allocationHeaderLeft}>
+                <MaterialIcons name="home" size={24} color={BUCKET_COLORS.needs} />
+                <Text style={styles.allocationTitle}>Needs</Text>
+              </View>
+              <View style={styles.allocationRightMeta}>
+                <Text style={styles.allocationPercent}>{safePlan.needsPercent}%</Text>
+                <MaterialIcons
+                  name={activeCategoryFilter === 'needs' ? 'check-circle' : 'keyboard-arrow-down'}
+                  size={18}
+                  color={activeCategoryFilter === 'needs' ? BUCKET_COLORS.needs : colors.onSurfaceVariant}
+                />
+              </View>
+            </View>
+            <View style={styles.progressSection}>
+              <View style={styles.progressTextRow}>
+                <Text style={styles.progressLabel}>Spent</Text>
+                <Text style={styles.progressValue} numberOfLines={1} adjustsFontSizeToFit>
+                  {formatCurrencyPrivacy(totals.needsSpent, false, hideBalances)} /{' '}
+                  {formatCurrencyPrivacy(needsLimit, false, hideBalances)}
+                </Text>
+              </View>
+              <View style={styles.progressBarTrack}>
+                <View
+                  style={[
+                    styles.progressBarFill,
+                    styles.needsBarFill,
+                    {
+                      width: `${Math.min(100, (totals.needsSpent / Math.max(1, needsLimit)) * 100)}%`,
+                    },
+                  ]}
+                />
+              </View>
+            </View>
+
+            {billSummary && billSummary.totalCommitted > 0 && (
+              <TouchableOpacity
+                style={styles.committedBillsRow}
+                onPress={(e) => {
+                  e.stopPropagation();
+                  router.navigate('/(app)/bills');
+                }}
+              >
+                <View style={styles.committedBillsLeft}>
+                  <MaterialIcons name="receipt-long" size={16} color={colors.onSurfaceVariant} />
+                  <Text style={styles.committedBillsLabel}>
+                    Committed Bills & Utilities
                   </Text>
-                  <View
+                </View>
+                <Text style={styles.committedBillsAmount}>
+                  {formatCurrencyPrivacy(billSummary.totalCommitted, false, hideBalances)} →
+                </Text>
+              </TouchableOpacity>
+            )}
+          </TouchableOpacity>
+
+          {/* Wants */}
+          <TouchableOpacity
+            style={[
+              styles.allocationCard,
+              activeCategoryFilter === 'wants' && [styles.allocationCardActive, { borderColor: BUCKET_COLORS.wants }],
+            ]}
+            activeOpacity={0.75}
+            onPress={() => handleBucketCardPress('wants')}
+          >
+            <View style={styles.allocationHeader}>
+              <View style={styles.allocationHeaderLeft}>
+                <MaterialIcons name="shopping-bag" size={24} color={BUCKET_COLORS.wants} />
+                <Text style={styles.allocationTitle}>Wants</Text>
+              </View>
+              <View style={styles.allocationRightMeta}>
+                <Text style={styles.allocationPercent}>{safePlan.wantsPercent}%</Text>
+                <MaterialIcons
+                  name={activeCategoryFilter === 'wants' ? 'check-circle' : 'keyboard-arrow-down'}
+                  size={18}
+                  color={activeCategoryFilter === 'wants' ? BUCKET_COLORS.wants : colors.onSurfaceVariant}
+                />
+              </View>
+            </View>
+            <View style={styles.progressSection}>
+              <View style={styles.progressTextRow}>
+                <Text style={styles.progressLabel}>Spent</Text>
+                <Text style={styles.progressValue} numberOfLines={1} adjustsFontSizeToFit>
+                  {formatCurrencyPrivacy(totals.wantsSpent, false, hideBalances)} /{' '}
+                  {formatCurrencyPrivacy(wantsLimit, false, hideBalances)}
+                </Text>
+              </View>
+              <View style={styles.progressBarTrack}>
+                <View
+                  style={[
+                    styles.progressBarFill,
+                    styles.wantsBarFill,
+                    {
+                      width: `${Math.min(100, (totals.wantsSpent / Math.max(1, wantsLimit)) * 100)}%`,
+                    },
+                  ]}
+                />
+              </View>
+            </View>
+          </TouchableOpacity>
+
+          {/* Savings */}
+          <TouchableOpacity
+            style={[
+              styles.allocationCard,
+              activeCategoryFilter === 'savings' && [styles.allocationCardActive, { borderColor: BUCKET_COLORS.savings }],
+            ]}
+            activeOpacity={0.75}
+            onPress={() => handleBucketCardPress('savings')}
+          >
+            <View style={styles.allocationHeader}>
+              <View style={styles.allocationHeaderLeft}>
+                <MaterialIcons name="savings" size={24} color={BUCKET_COLORS.savings} />
+                <Text style={styles.allocationTitle}>Savings</Text>
+              </View>
+              <View style={styles.allocationRightMeta}>
+                <Text style={styles.allocationPercent}>{safePlan.savingsPercent}%</Text>
+                <MaterialIcons
+                  name={activeCategoryFilter === 'savings' ? 'check-circle' : 'keyboard-arrow-down'}
+                  size={18}
+                  color={activeCategoryFilter === 'savings' ? BUCKET_COLORS.savings : colors.onSurfaceVariant}
+                />
+              </View>
+            </View>
+            <View style={styles.progressSection}>
+              <View style={styles.progressTextRow}>
+                <Text style={styles.progressLabel}>Saved</Text>
+                <Text style={styles.progressValue} numberOfLines={1} adjustsFontSizeToFit>
+                  {formatCurrencyPrivacy(totals.savingsSpent, false, hideBalances)} /{' '}
+                  {formatCurrencyPrivacy(savingsLimit, false, hideBalances)}
+                </Text>
+              </View>
+              <View style={styles.progressBarTrack}>
+                <View
+                  style={[
+                    styles.progressBarFill,
+                    styles.savingsBarFill,
+                    {
+                      width: `${Math.min(100, (totals.savingsSpent / Math.max(1, savingsLimit)) * 100)}%`,
+                    },
+                  ]}
+                />
+              </View>
+            </View>
+          </TouchableOpacity>
+        </View>
+
+        {/* Category Micro-Budgets Section */}
+        <View
+          style={styles.categoryBudgetsSection}
+          onLayout={(event) => {
+            categorySectionYRef.current = event.nativeEvent.layout.y;
+          }}
+        >
+          <View style={styles.categoryBudgetsHeader}>
+            <View style={styles.flex1}>
+              <Text style={styles.sectionTitle}>Category Budgets</Text>
+              <Text style={styles.sectionSubtitle}>
+                Tap a category for spending breakdown & transactions
+              </Text>
+            </View>
+            <TouchableOpacity
+              style={styles.manageCategoryBtn}
+              onPress={handleOpenManageCategories}
+            >
+              <Text style={[styles.manageCategoryBtnText, { color: colors.primary }]}>
+                Manage
+              </Text>
+              <MaterialIcons name="chevron-right" size={18} color={colors.primary} />
+            </TouchableOpacity>
+          </View>
+
+          {/* Bucket Filter Pills (Dynamic percentages from plan) */}
+          <View style={styles.filterPillsRow}>
+            {(['all', 'needs', 'wants', 'savings'] as const).map((tab) => {
+              const isActive = activeCategoryFilter === tab;
+              const label =
+                tab === 'all'
+                  ? 'All'
+                  : tab === 'needs'
+                  ? `Needs (${safePlan.needsPercent}%)`
+                  : tab === 'wants'
+                  ? `Wants (${safePlan.wantsPercent}%)`
+                  : `Savings (${safePlan.savingsPercent}%)`;
+              return (
+                <TouchableOpacity
+                  key={tab}
+                  style={[
+                    styles.filterPill,
+                    {
+                      backgroundColor: isActive
+                        ? colors.primary
+                        : colors.surfaceContainerLow,
+                      borderColor: isActive
+                        ? colors.primary
+                        : colors.surfaceVariant,
+                    },
+                  ]}
+                  onPress={() => setActiveCategoryFilter(tab)}
+                >
+                  <Text
                     style={[
-                      styles.amountInputRow,
+                      styles.filterPillText,
+                      { color: isActive ? colors.onPrimary : colors.onSurfaceVariant },
+                      isActive ? styles.filterPillTextActive : styles.filterPillTextInactive,
+                    ]}
+                  >
+                    {label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          {/* Category Spending & Caps List */}
+          <View style={styles.categoryCardsList}>
+            {visibleCategories.length === 0 ? (
+              <View style={styles.emptyCategoriesBox}>
+                <MaterialIcons name="category" size={32} color={colors.onSurfaceVariant} />
+                <Text style={[styles.emptyCategoriesText, { color: colors.onSurfaceVariant }]}>
+                  No categories found in this section
+                </Text>
+              </View>
+            ) : (
+              visibleCategories.map((cat) => {
+                const bucketColor = BUCKET_COLORS[cat.bucketType];
+                const hasLimit = cat.limit > 0;
+                const percent = hasLimit ? Math.round((cat.spent / cat.limit) * 100) : 0;
+                const isExceeded = hasLimit && cat.spent > cat.limit;
+                const isWarning = hasLimit && percent >= 80 && !isExceeded;
+                const progressFill = hasLimit
+                  ? Math.min(100, (cat.spent / cat.limit) * 100)
+                  : 0;
+                const statusColor = isExceeded
+                  ? colors.error
+                  : isWarning
+                  ? '#F59E0B'
+                  : bucketColor;
+
+                return (
+                  <TouchableOpacity
+                    key={cat.category}
+                    style={[
+                      styles.categorySpendCard,
                       {
-                        backgroundColor: colors.surfaceContainerLow,
-                        borderColor: colors.surfaceVariant,
+                        backgroundColor: colors.surfaceContainerLowest,
+                        borderColor: isExceeded
+                          ? colors.error
+                          : isWarning
+                          ? '#F59E0B'
+                          : colors.surfaceVariant,
                       },
                     ]}
+                    activeOpacity={0.7}
+                    onPress={() => handleOpenCategoryDetails(cat)}
                   >
-                    <Text style={[styles.currencyPrefix, { color: colors.onSurface }]}>
-                      {getCurrencySymbol()}
-                    </Text>
-                    <TextInput
-                      style={[styles.amountInput, { color: colors.onSurface }]}
-                      keyboardType="numeric"
-                      placeholder="0.00"
-                      placeholderTextColor={colors.onSurfaceVariant}
-                      value={capInputAmount}
-                      onChangeText={setCapInputAmount}
-                      autoFocus
-                    />
-                  </View>
-                </View>
+                    <View style={styles.categoryCardTop}>
+                      <View style={styles.categoryCardLeft}>
+                        <View
+                          style={[
+                            styles.categoryIconCircle,
+                            { backgroundColor: bucketColor + '18' },
+                          ]}
+                        >
+                          <MaterialIcons
+                            name={getCategoryIcon(cat.category)}
+                            size={20}
+                            color={bucketColor}
+                          />
+                        </View>
+                        <View style={styles.categoryNameCol}>
+                          <Text style={[styles.categoryNameText, { color: colors.onSurface }]} numberOfLines={1}>
+                            {cat.category}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.categoryBucketTag,
+                              { color: bucketColor },
+                            ]}
+                          >
+                            {cat.bucketType.toUpperCase()}
+                          </Text>
+                        </View>
+                      </View>
 
-                {/* Preset Increment Pills */}
-                <View style={styles.presetPillsRow}>
-                  {[500, 1000, 2000, 5000].map((inc) => (
-                    <TouchableOpacity
-                      key={inc}
-                      style={[
-                        styles.presetPill,
-                        {
-                          backgroundColor: colors.surfaceContainerLow,
-                          borderColor: colors.surfaceVariant,
-                        },
-                      ]}
-                      onPress={() => {
-                        const current = parseFloat(capInputAmount) || 0;
-                        setCapInputAmount((current + inc).toString());
-                      }}
-                    >
-                      <Text style={[styles.presetPillText, { color: colors.onSurface }]}>
-                        +{inc}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                  <TouchableOpacity
-                    style={[
-                      styles.presetPill,
-                      {
-                        backgroundColor: colors.surfaceContainerLow,
-                        borderColor: colors.surfaceVariant,
-                      },
-                    ]}
-                    onPress={() => setCapInputAmount('')}
-                  >
-                    <Text style={[styles.presetPillText, { color: colors.error }]}>Clear</Text>
-                  </TouchableOpacity>
-                </View>
+                      <View style={styles.categoryCardRight}>
+                        <View style={styles.amountRow}>
+                          <Text style={[styles.spentAmountText, { color: colors.onSurface }]} numberOfLines={1}>
+                            {formatCurrencyPrivacy(cat.spent, false, hideBalances)}
+                          </Text>
+                          {hasLimit && (
+                            <Text
+                              style={[
+                                styles.limitAmountText,
+                                { color: colors.onSurfaceVariant },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {' / ' + formatCurrencyPrivacy(cat.limit, false, hideBalances)}
+                            </Text>
+                          )}
+                        </View>
 
-                {/* Modal Actions */}
-                <View style={styles.modalActionsRow}>
-                  {selectedCategoryForCap.limit > 0 && (
-                    <TouchableOpacity
-                      style={[styles.removeCapBtn, { borderColor: colors.error }]}
-                      onPress={handleRemoveCap}
-                    >
-                      <Text style={[styles.removeCapBtnText, { color: colors.error }]}>
-                        Remove Cap
-                      </Text>
-                    </TouchableOpacity>
-                  )}
-                  <TouchableOpacity
-                    style={[
-                      styles.saveCapBtn,
-                      styles.flex1,
-                      { backgroundColor: colors.primary },
-                    ]}
-                    onPress={handleSaveCap}
-                  >
-                    <Text style={[styles.saveCapBtnText, { color: colors.onPrimary }]}>
-                      Save Cap
-                    </Text>
+                        <View style={styles.categoryCardSubActions}>
+                          {hasLimit ? (
+                            <TouchableOpacity
+                              style={[
+                                styles.statusPill,
+                                {
+                                  backgroundColor: statusColor + '18',
+                                  borderColor: statusColor + '40',
+                                },
+                              ]}
+                              onPress={(e) => {
+                                e.stopPropagation();
+                                handleOpenCapModal(cat);
+                              }}
+                              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                            >
+                              <Text
+                                style={[styles.statusPillText, { color: statusColor }]}
+                                numberOfLines={1}
+                              >
+                                {isExceeded
+                                  ? `+${formatCurrencyPrivacy(cat.spent - cat.limit, false, hideBalances)} over`
+                                  : isWarning
+                                  ? `${percent}% near cap`
+                                  : `${formatCurrencyPrivacy(cat.limit - cat.spent, false, hideBalances)} left`}
+                              </Text>
+                            </TouchableOpacity>
+                          ) : (
+                            <TouchableOpacity
+                              style={[
+                                styles.setCapBadge,
+                                { backgroundColor: colors.primaryContainer },
+                              ]}
+                              onPress={(e) => {
+                                e.stopPropagation();
+                                handleOpenCapModal(cat);
+                              }}
+                              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                            >
+                              <MaterialIcons
+                                name="tune"
+                                size={12}
+                                color={colors.onPrimaryContainer}
+                              />
+                              <Text
+                                style={[
+                                  styles.setCapBadgeText,
+                                  { color: colors.onPrimaryContainer },
+                                ]}
+                                numberOfLines={1}
+                              >
+                                Set Cap
+                              </Text>
+                            </TouchableOpacity>
+                          )}
+                          <MaterialIcons
+                            name="chevron-right"
+                            size={16}
+                            color={colors.onSurfaceVariant}
+                          />
+                        </View>
+                      </View>
+                    </View>
+
+                    {hasLimit ? (
+                      <View style={styles.categoryProgressBarTrack}>
+                        <View
+                          style={[
+                            styles.categoryProgressBarFill,
+                            {
+                              backgroundColor: statusColor,
+                              width: `${progressFill}%`,
+                            },
+                          ]}
+                        />
+                      </View>
+                    ) : null}
                   </TouchableOpacity>
-                </View>
-              </>
+                );
+              })
+            )}
+
+            {primaryCategories.length > 0 && unusedCategories.length > 0 && (
+              <TouchableOpacity
+                style={styles.toggleUnusedBtn}
+                onPress={() => setShowUnusedCategories((prev) => !prev)}
+                activeOpacity={0.7}
+              >
+                <MaterialIcons
+                  name={showUnusedCategories ? 'expand-less' : 'expand-more'}
+                  size={18}
+                  color={colors.onSurfaceVariant}
+                />
+                <Text style={styles.toggleUnusedText}>
+                  {showUnusedCategories
+                    ? 'Hide unused categories'
+                    : `Show ${unusedCategories.length} unused ${unusedCategories.length === 1 ? 'category' : 'categories'}`}
+                </Text>
+              </TouchableOpacity>
             )}
           </View>
-        </KeyboardAvoidingView>
-      </Modal>
+        </View>
+      </ScrollView>
+
+      <CategoryCapModal
+        visible={capModalVisible}
+        category={selectedCategoryForCap}
+        lastMonthSpent={
+          selectedCategoryForCap
+            ? prevSpendByCategory.get(selectedCategoryForCap.category.toLowerCase())
+            : undefined
+        }
+        periodLabel={periodLabel}
+        onClose={() => {
+          setCapModalVisible(false);
+          setSelectedCategoryForCap(null);
+        }}
+        onSave={handleSaveCap}
+        onRemove={handleRemoveCap}
+        onViewDetails={handleOpenCategoryDetails}
+      />
     </View>
   );
 }
@@ -1095,10 +1198,57 @@ const getStyles = (colors: ThemeColors) => {
       padding: 20,
       gap: 24,
     },
+    allocationCardActive: {
+      borderWidth: 1.5,
+    },
     sectionHeader: {
       flexDirection: 'row',
       justifyContent: 'space-between',
-      alignItems: 'flex-end',
+      alignItems: 'center',
+      gap: 10,
+    },
+    monthSwitcherRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    monthArrowBtn: {
+      width: 28,
+      height: 28,
+      borderRadius: 14,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.surfaceContainerLow,
+      borderWidth: 1,
+      borderColor: colors.surfaceVariant,
+    },
+    monthArrowDisabled: {
+      opacity: 0.4,
+    },
+    allocationRightMeta: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    categoryCardSubActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+    },
+    toggleUnusedBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      paddingVertical: 10,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: colors.surfaceVariant,
+      backgroundColor: colors.surfaceContainerLow,
+    },
+    toggleUnusedText: {
+      ...typography.labelMd,
+      color: colors.onSurfaceVariant,
     },
     sectionTitle: {
       ...typography.headlineSm,
@@ -1428,119 +1578,6 @@ const getStyles = (colors: ThemeColors) => {
     categoryProgressBarFill: {
       height: '100%',
       borderRadius: 3,
-    },
-    modalBackdrop: {
-      flex: 1,
-      justifyContent: 'flex-end',
-      backgroundColor: 'rgba(0,0,0,0.5)',
-    },
-    modalBackdropTouch: {
-      flex: 1,
-    },
-    capModalContainer: {
-      borderTopLeftRadius: 24,
-      borderTopRightRadius: 24,
-      padding: 24,
-      gap: 20,
-    },
-    capModalHeader: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-    },
-    capModalTitleRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 12,
-    },
-    capModalTitle: {
-      ...typography.headlineSm,
-      fontSize: 18,
-    },
-    capModalSubtitle: {
-      ...typography.bodyMd,
-      fontSize: 12,
-    },
-    modalCloseBtn: {
-      width: 32,
-      height: 32,
-      alignItems: 'center',
-      justifyContent: 'center',
-      borderRadius: 16,
-    },
-    inputFieldGroup: {
-      gap: 8,
-    },
-    inputFieldLabel: {
-      ...typography.labelMd,
-      fontSize: 12,
-    },
-    amountInputRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      borderWidth: 1,
-      borderRadius: 12,
-      paddingHorizontal: 14,
-      height: 50,
-    },
-    currencyPrefix: {
-      ...typography.headlineSm,
-      fontSize: 20,
-      marginRight: 8,
-    },
-    amountInput: {
-      flex: 1,
-      ...typography.headlineSm,
-      fontSize: 20,
-      padding: 0,
-    },
-    presetPillsRow: {
-      flexDirection: 'row',
-      gap: 8,
-    },
-    presetPill: {
-      flex: 1,
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingVertical: 8,
-      borderRadius: 8,
-      borderWidth: 1,
-    },
-    presetPillText: {
-      ...typography.labelMd,
-      fontSize: 12,
-      lineHeight: 16,
-      fontWeight: '600',
-      textAlignVertical: 'center',
-    },
-    modalActionsRow: {
-      flexDirection: 'row',
-      gap: 12,
-      marginTop: 4,
-    },
-    removeCapBtn: {
-      borderWidth: 1,
-      borderRadius: 12,
-      paddingHorizontal: 16,
-      height: 48,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    removeCapBtnText: {
-      ...typography.labelMd,
-      fontWeight: '700',
-      fontSize: 13,
-    },
-    saveCapBtn: {
-      borderRadius: 12,
-      height: 48,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    saveCapBtnText: {
-      ...typography.labelMd,
-      fontWeight: '700',
-      fontSize: 14,
     },
   });
   return styles;

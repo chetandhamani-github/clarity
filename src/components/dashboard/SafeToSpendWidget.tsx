@@ -5,7 +5,7 @@ import { useRouter } from 'expo-router';
 import { Text } from '@/components/ui';
 import { typography, useTheme, radius, ThemeColors } from '@/theme';
 import { useAppStore } from '@/store/use-app-store';
-import { formatCurrency, formatCurrencyPrivacy } from '@/utils/format';
+import { formatCurrencyPrivacy } from '@/utils/format';
 import { useSafeToSpend } from '@/hooks/use-cashflow';
 import { useStreaks } from '@/hooks/use-streaks';
 
@@ -106,7 +106,7 @@ export function SafeToSpendWidget() {
           <View style={styles.alertBanner}>
             <MaterialIcons name="warning" size={16} color="#EF4444" />
             <Text style={styles.alertBannerText}>
-              Shortfall of {formatCurrency(summary.cashCrunchShortfall || 0)} projected on {summary.cashCrunchDate}.
+              Shortfall of {formatCurrencyPrivacy(summary.cashCrunchShortfall || 0, false, hideBalances)} projected on {summary.cashCrunchDate}.
             </Text>
           </View>
         )}

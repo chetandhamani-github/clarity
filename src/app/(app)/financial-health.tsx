@@ -94,9 +94,15 @@ export default function FinancialHealthScreen() {
           />
         }
       >
-        {isLoading || !report ? (
+        {isLoading ? (
           <View style={styles.loadingContainer}>
             <ActivityIndicator size="large" color={colors.primary} />
+          </View>
+        ) : !report ? (
+          <View style={styles.loadingContainer}>
+            <Text style={{ color: colors.onSurfaceVariant }}>
+              Unable to load financial health report. Pull down to retry.
+            </Text>
           </View>
         ) : (
           <>
@@ -207,7 +213,7 @@ const getStyles = (colors: ThemeColors) => {
     },
     bigScoreNumber: {
       ...typography.labelMd,
-      fontFamily: 'Manrope_800ExtraBold',
+      fontFamily: 'Manrope_700Bold',
       fontSize: 32,
       lineHeight: 36,
     },
@@ -230,7 +236,7 @@ const getStyles = (colors: ThemeColors) => {
     },
     gradeBadgeText: {
       ...typography.labelMd,
-      fontFamily: 'Manrope_800ExtraBold',
+      fontFamily: 'Manrope_700Bold',
       fontSize: 9,
     },
     heroHeadline: {
@@ -328,7 +334,7 @@ const getStyles = (colors: ThemeColors) => {
     },
     pillarPoints: {
       ...typography.labelMd,
-      fontFamily: 'Manrope_800ExtraBold',
+      fontFamily: 'Manrope_700Bold',
       fontSize: 14,
     },
     pillarMaxPoints: {

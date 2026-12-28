@@ -37,6 +37,22 @@ export async function runSplitwiseMigrations(db: SQLite.SQLiteDatabase): Promise
   try {
     await db.execAsync('ALTER TABLE splitwise_settlements ADD COLUMN group_id TEXT;');
   } catch {}
+  try {
+    await db.execAsync('ALTER TABLE splitwise_people ADD COLUMN updated_at TEXT;');
+  } catch {}
+  try {
+    await db.execAsync('ALTER TABLE splitwise_debts ADD COLUMN updated_at TEXT;');
+  } catch {}
+  try {
+    await db.execAsync('ALTER TABLE splitwise_settlements ADD COLUMN updated_at TEXT;');
+  } catch {}
+  try {
+    await db.execAsync(`
+      UPDATE splitwise_people SET updated_at = created_at WHERE updated_at IS NULL;
+      UPDATE splitwise_debts SET updated_at = created_at WHERE updated_at IS NULL;
+      UPDATE splitwise_settlements SET updated_at = created_at WHERE updated_at IS NULL;
+    `);
+  } catch {}
 
   // 3. Create all indexes after columns are guaranteed to exist
   try {

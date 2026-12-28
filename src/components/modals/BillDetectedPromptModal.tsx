@@ -12,7 +12,8 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { Text, useToast } from '@/components/ui';
 import { useTheme, fontFamilies, radius } from '@/theme';
-import { formatCurrency, formatDate } from '@/utils/format';
+import { useAppStore } from '@/store/use-app-store';
+import { formatCurrencyPrivacy, formatDate } from '@/utils/format';
 import { getBillerBranding } from '@/utils/icons';
 import { useNotificationStore } from '@/store/useNotificationStore';
 import { BillService } from '@/modules/bills/services/BillService';
@@ -32,6 +33,7 @@ export function BillDetectedPromptModal() {
   const activeDetectedBillId = useNotificationStore((state) => state.activeDetectedBillId);
   const closeDetectedBillModal = useNotificationStore((state) => state.closeDetectedBillModal);
   const isTransactionPromptVisible = useSmsStore((state) => state.isPromptVisible);
+  const hideBalances = useAppStore((state) => state.hideBalances);
 
   if (!bill) return null;
 
@@ -176,11 +178,11 @@ export function BillDetectedPromptModal() {
                       AMOUNT DUE
                     </Text>
                     <Text style={[styles.amountValue, { color: colors.onSurface }]}>
-                      {formatCurrency(bill.amountDue)}
+                      {formatCurrencyPrivacy(bill.amountDue, false, hideBalances)}
                     </Text>
                     {bill.minAmountDue ? (
                       <Text style={[styles.minAmountText, { color: colors.onSurfaceVariant }]}>
-                        Min: {formatCurrency(bill.minAmountDue)}
+                        Min: {formatCurrencyPrivacy(bill.minAmountDue, false, hideBalances)}
                       </Text>
                     ) : null}
                   </View>

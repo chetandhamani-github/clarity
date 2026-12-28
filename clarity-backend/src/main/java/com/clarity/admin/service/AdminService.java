@@ -12,8 +12,6 @@ import java.util.UUID;
 
 public interface AdminService {
 
-    void validateAdminKey(String providedKey);
-
     AdminStatsResponse getStats();
 
     AppConfig getAppConfig();

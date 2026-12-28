@@ -69,13 +69,13 @@ describe('balance history DAOs', () => {
   });
 
   it('getNetWorthHistory includes investments and rounds reversed values cleanly', async () => {
-    mockDb.getFirstAsync
-      .mockResolvedValueOnce({ total: 10000 })
-      .mockResolvedValueOnce({ total: 5000 });
-    mockDb.getAllAsync.mockResolvedValueOnce([
-      { amount: 2500.55, type: 'income', date: '2026-11-26' },
-      { amount: 500.1, type: 'expense', date: '2026-11-25' },
-    ]);
+    mockDb.getAllAsync
+      .mockResolvedValueOnce([{ id: 'acc-1', type: 'savings', balance: 10000 }])
+      .mockResolvedValueOnce([{ account_id: null, current_value: 5000 }])
+      .mockResolvedValueOnce([
+        { amount: 2500.55, type: 'income', date: '2026-11-26' },
+        { amount: 500.1, type: 'expense', date: '2026-11-25' },
+      ]);
 
     const history = await getNetWorthHistory(3);
 

@@ -5,7 +5,7 @@ import { useAppStore } from '@/store/use-app-store';
 import { radius, ThemeColors, typography, useTheme } from '@/theme';
 import type { CashFlowEvent } from '@/types';
 import { normalizeLineChartValues } from '@/utils/chart-utils';
-import { formatCurrency, formatCurrencyPrivacy } from '@/utils/format';
+import { formatCurrencyPrivacy } from '@/utils/format';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
@@ -230,8 +230,18 @@ export default function CashFlowScreen() {
           />
         }
       >
-        {isLoading || !summary ? (
+        {isLoading ? (
           <CashflowSkeleton />
+        ) : !summary ? (
+          <View style={styles.heroCard}>
+            <Text style={styles.heroLabel}>Unable to load cash flow projection</Text>
+            <TouchableOpacity
+              style={[styles.modalSaveBtn, { backgroundColor: colors.primary }]}
+              onPress={onRefresh}
+            >
+              <Text style={[styles.modalSaveText, { color: colors.onPrimary }]}>Retry</Text>
+            </TouchableOpacity>
+          </View>
         ) : (
           <>
             {/* HERO CARD: SAFE-TO-SPEND GAUGE */}
@@ -275,7 +285,7 @@ export default function CashFlowScreen() {
                   <View style={styles.flex1}>
                     <Text style={styles.deficitTitle}>Projected Cash Crunch</Text>
                     <Text style={styles.deficitText}>
-                      Deficit of {formatCurrency(summary.cashCrunchShortfall || 0)} expected on {summary.cashCrunchDate}. Reduce discretionary spending or prepare funds.
+                      Deficit of {formatCurrencyPrivacy(summary.cashCrunchShortfall || 0, false, hideBalances)} expected on {summary.cashCrunchDate}. Reduce discretionary spending or prepare funds.
                     </Text>
                   </View>
                 </View>
@@ -360,7 +370,7 @@ export default function CashFlowScreen() {
 
               <Text style={styles.chartExplainer}>
                 {simulationMode === 'burn'
-                  ? `Simulating liquid cash burn without future income. Deducts bills, subscriptions, SIPs, and typical discretionary spend (${formatCurrency(summary.dailyDiscretionaryBurn)}/day).`
+                  ? `Simulating liquid cash burn without future income. Deducts bills, subscriptions, SIPs, and typical discretionary spend (${formatCurrencyPrivacy(summary.dailyDiscretionaryBurn, false, hideBalances)}/day).`
                   : `Includes expected salary replenishment on ${summary.nextPaydayDate}.`}
               </Text>
 

@@ -16,7 +16,8 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { useSafeInsets } from '@/hooks/use-safe-insets';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { useGoals, useCreateGoal } from '@/hooks/use-goals';
-import { formatCurrency, getCurrencySymbol, formatDate } from '@/utils/format';
+import { useAppStore } from '@/store/use-app-store';
+import { formatCurrencyPrivacy, getCurrencySymbol, formatDate } from '@/utils/format';
 import { getLocalTodayYmd } from '@/utils/date';
 import type { Goal } from '@/types';
 
@@ -58,6 +59,7 @@ export default function GoalsScreen({ showBack = false }: GoalsScreenProps = {})
 
   const { goals, isLoading, refetch } = useGoals();
   const { mutate: createGoal, isPending } = useCreateGoal();
+  const hideBalances = useAppStore((state) => state.hideBalances);
   const { showToast } = useToast();
 
   const [activeFilter, setActiveFilter] = useState<GoalFilter>('all');
@@ -358,8 +360,8 @@ export default function GoalsScreen({ showBack = false }: GoalsScreenProps = {})
                 </View>
 
                 <View style={styles.summaryAmountRow}>
-                  <Text style={styles.summarySavedAmount}>{formatCurrency(totalSaved)}</Text>
-                  <Text style={styles.summaryTargetAmount}>of {formatCurrency(totalTarget)}</Text>
+                  <Text style={styles.summarySavedAmount}>{formatCurrencyPrivacy(totalSaved, false, hideBalances)}</Text>
+                  <Text style={styles.summaryTargetAmount}>of {formatCurrencyPrivacy(totalTarget, false, hideBalances)}</Text>
                 </View>
 
                 <View style={styles.progressBarTrack}>
@@ -385,7 +387,7 @@ export default function GoalsScreen({ showBack = false }: GoalsScreenProps = {})
                   <View style={styles.summaryStatItem}>
                     <Text style={styles.summaryStatLabel}>Remaining</Text>
                     <Text style={styles.summaryStatValue} numberOfLines={1}>
-                      {formatCurrency(Math.max(0, totalTarget - totalSaved))}
+                      {formatCurrencyPrivacy(Math.max(0, totalTarget - totalSaved), false, hideBalances)}
                     </Text>
                   </View>
                 </View>
@@ -463,7 +465,7 @@ export default function GoalsScreen({ showBack = false }: GoalsScreenProps = {})
                   const months = Math.max(1, Math.round(diffDays / 30.44));
                   const remaining = Math.max(0, goal.targetAmount - goal.currentAmount);
                   const monthlyRate = Math.ceil(remaining / months);
-                  paceInfo = `~${formatCurrency(monthlyRate)}/mo`;
+                  paceInfo = `~${formatCurrencyPrivacy(monthlyRate, false, hideBalances)}/mo`;
                 } else {
                   paceInfo = 'Target passed';
                 }
@@ -495,7 +497,7 @@ export default function GoalsScreen({ showBack = false }: GoalsScreenProps = {})
                             </View>
                           ) : null}
                           <Text style={styles.goalAmounts} numberOfLines={1}>
-                            {formatCurrency(goal.currentAmount)} / {formatCurrency(goal.targetAmount)}
+                            {formatCurrencyPrivacy(goal.currentAmount, false, hideBalances)} / {formatCurrencyPrivacy(goal.targetAmount, false, hideBalances)}
                           </Text>
                         </View>
                       </View>
@@ -542,7 +544,7 @@ export default function GoalsScreen({ showBack = false }: GoalsScreenProps = {})
                         <Text style={styles.paceText}>{paceInfo}</Text>
                       ) : (
                         <Text style={styles.remainingText}>
-                          {formatCurrency(Math.max(0, goal.targetAmount - goal.currentAmount))} left
+                          {formatCurrencyPrivacy(Math.max(0, goal.targetAmount - goal.currentAmount), false, hideBalances)} left
                         </Text>
                       )}
                     </View>

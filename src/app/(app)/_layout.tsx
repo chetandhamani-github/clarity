@@ -21,6 +21,7 @@ export default function AppLayout() {
         <Stack.Screen name="copilot" />
         <Stack.Screen name="goals" />
         <Stack.Screen name="plan" />
+        <Stack.Screen name="category-details" />
         <Stack.Screen name="accounts" />
         <Stack.Screen name="transactions" />
         <Stack.Screen name="account-transactions" />

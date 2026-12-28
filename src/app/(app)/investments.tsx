@@ -9,7 +9,7 @@ import { useSafeInsets } from '@/hooks/use-safe-insets';
 import { useAppStore } from '@/store/use-app-store';
 import { radius, ThemeColors, typography, useTheme } from '@/theme';
 import type { InvestmentHolding } from '@/types';
-import { formatCurrency, formatCurrencyPrivacy } from '@/utils/format';
+import { formatCurrencyPrivacy } from '@/utils/format';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
@@ -545,7 +545,7 @@ export default function InvestmentsScreen() {
                             ]}
                           >
                             {isPositive ? '+' : ''}
-                            {gainPct.toFixed(1)}% ({formatCurrency(gain)})
+                            {gainPct.toFixed(1)}% ({formatCurrencyPrivacy(gain, false, hideBalances)})
                           </Text>
                         </View>
                       </View>
@@ -557,7 +557,7 @@ export default function InvestmentsScreen() {
                             <View style={styles.tagPill}>
                               <MaterialIcons name="repeat" size={12} color={colors.primary} />
                               <Text style={styles.tagPillText} numberOfLines={1}>
-                                SIP: {formatCurrency(h.sipAmount || 0)} on {h.sipDayOfMonth}th
+                                SIP: {formatCurrencyPrivacy(h.sipAmount || 0, false, hideBalances)} on {h.sipDayOfMonth}th
                               </Text>
                             </View>
                           )}

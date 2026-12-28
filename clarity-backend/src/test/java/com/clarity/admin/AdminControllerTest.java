@@ -2,21 +2,30 @@ package com.clarity.admin;
 
 import com.clarity.admin.controller.AdminController;
 import com.clarity.admin.dto.AdminStatsResponse;
+import com.clarity.admin.entity.AdminUser;
+import com.clarity.admin.security.AdminAuthInterceptor;
+import com.clarity.admin.service.AdminAuthService;
+import com.clarity.admin.service.AdminAuthServiceImpl;
 import com.clarity.admin.service.AdminService;
 import com.clarity.exception.ApiException;
+import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.web.servlet.MockMvc;
 
-import static org.mockito.Mockito.*;
+import java.util.UUID;
+
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @WebMvcTest(AdminController.class)
+@Import(AdminAuthInterceptor.class)
 class AdminControllerTest {
 
     @Autowired
@@ -25,10 +34,21 @@ class AdminControllerTest {
     @MockBean
     private AdminService adminService;
 
-    @Test
-    @DisplayName("GET /api/v1/admin/stats with valid key returns 200 and stats")
-    void shouldReturnStatsWithValidKey() throws Exception {
-        AdminStatsResponse response = AdminStatsResponse.builder()
+    @MockBean
+    private AdminAuthService adminAuthService;
+
+    private AdminUser sampleAdmin() {
+        return AdminUser.builder()
+                .id(UUID.randomUUID())
+                .email("admin@clarity.local")
+                .name("Clarity Admin")
+                .role("ADMIN")
+                .active(true)
+                .build();
+    }
+
+    private AdminStatsResponse sampleStats() {
+        return AdminStatsResponse.builder()
                 .totalDevices(42)
                 .totalInstallations(55)
                 .uniqueUsers(30)
@@ -41,11 +61,16 @@ class AdminControllerTest {
                 .totalFeatureFlags(5)
                 .databaseStatus("Connected")
                 .build();
+    }
 
-        doNothing().when(adminService).validateAdminKey("test-key");
-        when(adminService.getStats()).thenReturn(response);
+    @Test
+    @DisplayName("GET /api/v1/admin/stats with valid session cookie returns 200 and stats")
+    void shouldReturnStatsWithValidSessionCookie() throws Exception {
+        when(adminAuthService.authenticateSession("valid-session-token")).thenReturn(sampleAdmin());
+        when(adminService.getStats()).thenReturn(sampleStats());
 
-        mockMvc.perform(get("/api/v1/admin/stats").header("X-Admin-Key", "test-key"))
+        mockMvc.perform(get("/api/v1/admin/stats")
+                        .cookie(new Cookie(AdminAuthServiceImpl.SESSION_COOKIE_NAME, "valid-session-token")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalDevices").value(42))
                 .andExpect(jsonPath("$.totalInstallations").value(55))
@@ -56,12 +81,33 @@ class AdminControllerTest {
     }
 
     @Test
-    @DisplayName("GET /api/v1/admin/stats without key returns 401 Unauthorized")
-    void shouldReturnUnauthorizedWithoutKey() throws Exception {
-        doThrow(new ApiException("Invalid or missing X-Admin-Key header", HttpStatus.UNAUTHORIZED))
-                .when(adminService).validateAdminKey(null);
+    @DisplayName("GET /api/v1/admin/stats with valid Bearer token returns 200 and stats")
+    void shouldReturnStatsWithValidBearerToken() throws Exception {
+        when(adminAuthService.authenticateSession("clra_bearer")).thenReturn(sampleAdmin());
+        when(adminService.getStats()).thenReturn(sampleStats());
 
+        mockMvc.perform(get("/api/v1/admin/stats")
+                        .header("Authorization", "Bearer clra_bearer"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalDevices").value(42));
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/admin/stats without session returns 401 Unauthorized")
+    void shouldReturnUnauthorizedWithoutSession() throws Exception {
         mockMvc.perform(get("/api/v1/admin/stats"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401));
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/admin/stats with invalid session returns 401 Unauthorized")
+    void shouldReturnUnauthorizedWithInvalidSession() throws Exception {
+        when(adminAuthService.authenticateSession("bad-token"))
+                .thenThrow(new ApiException("Invalid or expired session", HttpStatus.UNAUTHORIZED));
+
+        mockMvc.perform(get("/api/v1/admin/stats")
+                        .header("Authorization", "Bearer bad-token"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.status").value(401));
     }

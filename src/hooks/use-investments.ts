@@ -74,6 +74,7 @@ export function useCreateInvestmentHolding() {
       queryClient.invalidateQueries({ queryKey: ['portfolioSummary'] });
       queryClient.invalidateQueries({ queryKey: ['investmentMaturityCalendar'] });
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
+      queryClient.invalidateQueries({ queryKey: ['safeToSpend'] });
       invalidateAnalyticsAndHealthQueries(queryClient);
     },
   });
@@ -105,6 +106,7 @@ export function useUpdateInvestmentHolding() {
       queryClient.invalidateQueries({ queryKey: ['portfolioSummary'] });
       queryClient.invalidateQueries({ queryKey: ['investmentMaturityCalendar'] });
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
+      queryClient.invalidateQueries({ queryKey: ['safeToSpend'] });
       invalidateAnalyticsAndHealthQueries(queryClient);
     },
   });

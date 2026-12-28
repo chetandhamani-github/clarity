@@ -486,7 +486,7 @@ export class SmsDao {
       credit_amount: number | null;
     }>(
       `SELECT 
-         COUNT(*) as total,
+         SUM(CASE WHEN is_duplicate = 0 THEN 1 ELSE 0 END) as total,
          SUM(CASE WHEN is_duplicate = 1 THEN 1 ELSE 0 END) as duplicates,
          SUM(CASE WHEN type = 'DEBIT' AND is_duplicate = 0 THEN 1 ELSE 0 END) as debits,
          SUM(CASE WHEN type = 'CREDIT' AND is_duplicate = 0 THEN 1 ELSE 0 END) as credits,
@@ -549,7 +549,7 @@ export class SmsDao {
     await db.runAsync(
       `UPDATE parsed_transactions 
        SET is_duplicate = 1, duplicate_of = 'USER_DENIED' 
-       WHERE id IN (${placeholders})`,
+       WHERE id IN (${placeholders}) AND transaction_id IS NULL`,
       ids
     );
   }

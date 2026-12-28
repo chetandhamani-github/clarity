@@ -20,7 +20,7 @@ import {
   type MonthlyCommitmentsSummary,
 } from '@/utils/account-metrics';
 export { computeMonthlyCommitmentsSummary, type MonthlyCommitmentsSummary };
-import { calculateNextDate } from '@/utils/date';
+import { calculateNextDate, shiftYmdDays } from '@/utils/date';
 
 function padZero(n: number): string {
   return n.toString().padStart(2, '0');
@@ -257,20 +257,27 @@ export async function calculateSafeToSpend(
     // Table fallback
   }
 
-  // 5. Estimate Daily Discretionary Spend from historical transactions (last 30 days)
-  // Exclude Rent, Utilities, Transfers, and Savings so we don't double-count scheduled obligations
+  // 5. Estimate Daily Discretionary Spend from historical transactions (last 30 local days, excluding future dates)
   let dailyDiscretionaryBurn = 250; // fallback reasonable daily baseline
   try {
+    const localDateExpr = `CASE WHEN length(t.date) = 10 THEN t.date ELSE date(t.date, 'localtime') END`;
+    const thirtyDaysAgoStr = shiftYmdDays(todayStr, -29);
     const historicalTx = await db.getAllAsync<{ amount: number }>(
       `SELECT t.amount FROM transactions t
-       LEFT JOIN budget_categories c ON t.category = c.name
-       WHERE t.type = 'expense' 
-         AND t.date >= date('now', '-30 days')
+       LEFT JOIN (
+         SELECT name, MAX(bucket_type) AS bucket_type
+         FROM budget_categories
+         GROUP BY name
+       ) c ON t.category = c.name
+       WHERE t.type = 'expense'
+         AND (${localDateExpr}) >= ?
+         AND (${localDateExpr}) <= ?
          AND (t.is_recurring IS NULL OR t.is_recurring = 0)
          AND (
-           c.bucket_type = 'wants' 
+           c.bucket_type = 'wants'
            OR (c.bucket_type IS NULL AND t.category NOT IN ('Housing', 'Bills & Utilities', 'Loans & EMI', 'Transfer', 'Savings', 'Investments', 'Rent', 'Utilities', 'Investment'))
-         )`
+         )`,
+      [thirtyDaysAgoStr, todayStr]
     );
     if (historicalTx && historicalTx.length > 0) {
       const totalExpense = historicalTx.reduce((sum, t) => sum + t.amount, 0);

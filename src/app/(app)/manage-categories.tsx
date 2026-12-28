@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { useLocalSearchParams } from 'expo-router';
 import {
   View,
   StyleSheet,
@@ -20,7 +21,8 @@ import {
   useUpdateCategory,
   useDeleteCategory,
 } from '@/hooks/use-budget';
-import { formatCurrency, getCurrencySymbol } from '@/utils/format';
+import { useAppStore } from '@/store/use-app-store';
+import { formatCurrencyPrivacy, getCurrencySymbol } from '@/utils/format';
 import {
   getFallbackCategoryForKind,
   normalizeCategoryName,
@@ -74,12 +76,31 @@ export default function ManageCategoriesScreen() {
   const { showAlert } = useAlert();
 
   const { categories } = useCategories();
+  const hideBalances = useAppStore((state) => state.hideBalances);
   const createCategoryMutation = useCreateCategory();
   const updateCategoryMutation = useUpdateCategory();
   const deleteCategoryMutation = useDeleteCategory();
 
+  const params = useLocalSearchParams<{ bucket?: string | string[] }>();
+  const rawBucketParam = Array.isArray(params.bucket) ? params.bucket[0] : params.bucket;
+  const initialBucketFilter: 'all' | BucketType =
+    rawBucketParam === 'needs' || rawBucketParam === 'wants' || rawBucketParam === 'savings'
+      ? rawBucketParam
+      : 'all';
+
   const [activeKind, setActiveKind] = useState<'expense' | 'income'>('expense');
-  const [activeFilter, setActiveFilter] = useState<'all' | BucketType>('all');
+  const [activeFilter, setActiveFilter] = useState<'all' | BucketType>(initialBucketFilter);
+
+  useEffect(() => {
+    if (
+      rawBucketParam === 'needs' ||
+      rawBucketParam === 'wants' ||
+      rawBucketParam === 'savings'
+    ) {
+      setActiveKind('expense');
+      setActiveFilter(rawBucketParam);
+    }
+  }, [rawBucketParam]);
   const [modalVisible, setModalVisible] = useState(false);
   const [editingCategory, setEditingCategory] = useState<BudgetCategory | null>(null);
 
@@ -101,7 +122,13 @@ export default function ManageCategoriesScreen() {
     setEditingCategory(null);
     setName('');
     setCategoryKind(activeKind);
-    setBucketType(activeKind === 'income' ? 'savings' : 'needs');
+    setBucketType(
+      activeKind === 'income'
+        ? 'savings'
+        : activeFilter === 'all'
+          ? 'needs'
+          : activeFilter
+    );
     setLimit('');
     setSelectedIcon('category');
     setModalVisible(true);
@@ -140,7 +167,13 @@ export default function ManageCategoriesScreen() {
     }
 
     const effectiveBucket: BucketType = categoryKind === 'income' ? 'savings' : bucketType;
-    const numLimit = categoryKind === 'income' ? 0 : parseFloat(limit) || 0;
+    const rawLimit = limit.trim().replace(/,/g, '');
+    const parsedLimit = rawLimit ? Number(rawLimit) : 0;
+    if (categoryKind !== 'income' && (!Number.isFinite(parsedLimit) || parsedLimit < 0)) {
+      showToast('Enter a valid non-negative spending cap', 'error');
+      return;
+    }
+    const numLimit = categoryKind === 'income' ? 0 : Math.round(parsedLimit * 100) / 100;
 
     if (editingCategory) {
       updateCategoryMutation.mutate(
@@ -340,7 +373,7 @@ export default function ManageCategoriesScreen() {
                         </View>
                         {cat.limit > 0 && (
                           <Text style={[styles.limitText, { color: colors.onSurfaceVariant }]} numberOfLines={1}>
-                            Limit: {formatCurrency(cat.limit)}/mo
+                            Limit: {formatCurrencyPrivacy(cat.limit, false, hideBalances)}/mo
                           </Text>
                         )}
                       </View>
@@ -373,7 +406,7 @@ export default function ManageCategoriesScreen() {
       {/* Create / Edit Modal */}
       <Modal visible={modalVisible} transparent animationType="slide" onRequestClose={() => setModalVisible(false)}>
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'padding'}
+          behavior="padding"
           style={styles.modalBackdrop}
         >
           <TouchableOpacity

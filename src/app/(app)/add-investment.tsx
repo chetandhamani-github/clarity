@@ -58,9 +58,7 @@ const SUBTYPES_BY_CLASS: Record<AssetClass, { label: string; value: InvestmentSu
     { label: 'Physical Gold / Coins', value: 'physical_gold' },
   ],
   real_estate: [
-    { label: 'Residential / Flat', value: 'real_estate' },
-    { label: 'Commercial Property', value: 'real_estate' },
-    { label: 'Land / Plot', value: 'real_estate' },
+    { label: 'Real Estate / Property / Land', value: 'real_estate' },
   ],
   crypto: [
     { label: 'Cryptocurrency / Token', value: 'crypto' },
@@ -318,7 +316,7 @@ export default function AddInvestmentScreen() {
               const isSubSelected = subType === sub.value;
               return (
                 <TouchableOpacity
-                  key={sub.value}
+                  key={`${assetClass}-${sub.value}-${sub.label}`}
                   style={[
                     styles.subTypePill,
                     {

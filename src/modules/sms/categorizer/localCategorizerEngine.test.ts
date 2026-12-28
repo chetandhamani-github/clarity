@@ -95,6 +95,13 @@ describe('LocalCategorizerEngine', () => {
         'EMI'
       )
     ).toBe('Loans & EMI');
+
+    expect(
+      LocalCategorizerEngine.categorize(
+        { merchant: 'HDFC Bank Loan Disbursement', type: 'CREDIT' },
+        'UNKNOWN'
+      )
+    ).not.toBe('Loans & EMI');
   });
 
   it('prioritizes custom user rules and normalizes legacy aliases', () => {

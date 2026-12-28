@@ -137,7 +137,7 @@ export function SubscriptionCard({ subscription, onPress }: SubscriptionCardProp
               {subscription.name}
             </Text>
             <Text style={[styles.amount, { color: colors.onSurface }]}>
-              {formatCurrencyPrivacy(subscription.amount, hideBalances)}
+              {formatCurrencyPrivacy(subscription.amount, false, hideBalances)}
             </Text>
           </View>
 
@@ -147,7 +147,7 @@ export function SubscriptionCard({ subscription, onPress }: SubscriptionCardProp
             </Text>
             {subscription.billingCycle !== 'monthly' && (
               <Text style={[styles.monthlyNormalized, { color: colors.primary }]} numberOfLines={1}>
-                ({formatCurrencyPrivacy(monthlyCost, hideBalances)}/mo)
+                ({formatCurrencyPrivacy(monthlyCost, false, hideBalances)}/mo)
               </Text>
             )}
           </View>

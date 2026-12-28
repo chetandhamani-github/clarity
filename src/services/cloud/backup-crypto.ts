@@ -36,11 +36,15 @@ export function generateSecureDeviceKey(): string {
 /**
  * Derives a 256-bit (32 bytes) AES key from the passphrase and salt using PBKDF2-HMAC-SHA256.
  */
-function deriveKey(passphrase: string, saltBytes: string): string {
+function deriveKey(
+  passphrase: string,
+  saltBytes: string,
+  iterations: number = ITERATIONS
+): string {
   return forge.pkcs5.pbkdf2(
     passphrase,
     saltBytes,
-    ITERATIONS,
+    iterations,
     32,
     forge.md.sha256.create()
   );
@@ -116,7 +120,14 @@ export async function decryptBackupPayload<T = any>(
     const ciphertextBytes = fullCiphertextBytes.slice(0, -16);
     const tagBytes = fullCiphertextBytes.slice(-16);
 
-    const keyBytes = deriveKey(passphrase.trim(), saltBytes);
+    const envelopeIterations =
+      typeof envelope.iterations === 'number' &&
+      Number.isInteger(envelope.iterations) &&
+      envelope.iterations >= 1000 &&
+      envelope.iterations <= 2_000_000
+        ? envelope.iterations
+        : ITERATIONS;
+    const keyBytes = deriveKey(passphrase.trim(), saltBytes, envelopeIterations);
 
     const decipher = forge.cipher.createDecipher('AES-GCM', keyBytes);
     decipher.start({

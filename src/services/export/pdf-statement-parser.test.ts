@@ -1155,6 +1155,24 @@ ET
         type: 'income',
       });
     });
+
+    it('captures negative DR summary closing balance and picks chronological same-date closing balance', () => {
+      const statementText = `
+        Statement Date: 15/11/2026
+        Closing Balance: Rs. 1,250.50 DR
+        15/11/2026 UPI/Zomato 250.00 1,000.00
+        15/11/2026 UPI/Blinkit 250.50 1,250.50DR
+      `;
+      const result = parseBankStatementPdfText(statementText);
+      expect(result.success).toBe(true);
+      expect(result.closingBalance).toBe(-1250.5);
+
+      expect(parseBankStatementPdfText('Closing Balance: -Rs. 1,250.50').closingBalance).toBe(-1250.5);
+      expect(parseBankStatementPdfText('Closing Balance -Rs. 1,250.50').closingBalance).toBe(-1250.5);
+      expect(parseBankStatementPdfText('Closing Balance: Rs. -1,250.50').closingBalance).toBe(-1250.5);
+      expect(parseBankStatementPdfText('Closing Balance: 1,250.50-').closingBalance).toBe(-1250.5);
+      expect(parseBankStatementPdfText('Closing Balance - Rs. 1,250.50').closingBalance).toBe(1250.5);
+    });
   });
 
   describe('SUPPORTED_BANK_PROFILES', () => {

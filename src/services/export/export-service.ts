@@ -5,7 +5,7 @@ import {
 } from '@/services/database/budget-dao';
 import { getGoals } from '@/services/database/goal-dao';
 import { getAllInvestmentHoldings } from '@/services/database/investment-dao';
-import { computeNetWorth } from '@/utils/account-metrics';
+import { computeAdditionalHoldingsValue, computeNetWorth } from '@/utils/account-metrics';
 import {
     getMonthlyTotals,
     getTopMerchants,
@@ -159,7 +159,8 @@ export async function exportFinancialSummaryReport(
     const goals = await getGoals();
     const sym = getCurrencySymbol();
 
-    const { netWorth } = computeNetWorth(accounts, holdingsValue);
+    const additionalHoldingsValue = computeAdditionalHoldingsValue(accounts, holdings);
+    const { netWorth } = computeNetWorth(accounts, additionalHoldingsValue);
     const cashFlow = totals.income - totals.expenses;
     const savingsRate = totals.income > 0 ? ((cashFlow / totals.income) * 100).toFixed(1) : '0';
 

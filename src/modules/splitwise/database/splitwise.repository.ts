@@ -87,6 +87,7 @@ interface PersonRow {
   phone: string | null;
   notes: string | null;
   created_at: string;
+  updated_at?: string | null;
 }
 
 interface DebtRow {
@@ -98,6 +99,7 @@ interface DebtRow {
   friend_email: string | null;
   group_id?: string | null;
   created_at: string;
+  updated_at?: string | null;
 }
 
 interface SettlementRow {
@@ -109,6 +111,7 @@ interface SettlementRow {
   friend_email: string | null;
   group_id?: string | null;
   created_at: string;
+  updated_at?: string | null;
 }
 
 interface PersonBalanceRow {
@@ -133,6 +136,7 @@ function mapPersonRow(row: PersonRow): SplitwisePerson {
     phone: row.phone ?? undefined,
     notes: row.notes ?? undefined,
     createdAt: row.created_at,
+    updatedAt: row.updated_at ?? row.created_at,
   };
 }
 
@@ -146,6 +150,7 @@ function mapDebtRow(row: DebtRow): SplitwiseDebt {
     friendEmail: row.friend_email ?? undefined,
     groupId: row.group_id ?? undefined,
     createdAt: row.created_at,
+    updatedAt: row.updated_at ?? row.created_at,
   };
 }
 
@@ -159,6 +164,7 @@ function mapSettlementRow(row: SettlementRow): SplitwiseSettlement {
     friendEmail: row.friend_email ?? undefined,
     groupId: row.group_id ?? undefined,
     createdAt: row.created_at,
+    updatedAt: row.updated_at ?? row.created_at,
   };
 }
 
@@ -200,9 +206,9 @@ export class SplitwiseRepository {
     }
 
     await db.runAsync(
-      `INSERT INTO splitwise_people (id, name, email, phone, notes, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [id, name, email, phone, notes, nowStr]
+      `INSERT INTO splitwise_people (id, name, email, phone, notes, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [id, name, email, phone, notes, nowStr, nowStr]
     );
 
     DeviceEventEmitter.emit('splitwiseUpdated');
@@ -214,6 +220,7 @@ export class SplitwiseRepository {
       phone: phone ?? undefined,
       notes: notes ?? undefined,
       createdAt: nowStr,
+      updatedAt: nowStr,
     };
   }
 
@@ -302,6 +309,8 @@ export class SplitwiseRepository {
     }
 
     if (sets.length > 0) {
+      sets.push('updated_at = ?');
+      params.push(new Date().toISOString());
       params.push(id);
       await db.runAsync(
         `UPDATE splitwise_people SET ${sets.join(', ')} WHERE id = ?`,
@@ -333,6 +342,13 @@ export class SplitwiseRepository {
       const settlements = await this.getSettlementsByPersonId(id);
       for (const s of settlements) {
         trackDeletedRecord(s.id, 'settlement');
+      }
+      const cascadedExpenses = await db.getAllAsync<{ id: string }>(
+        'SELECT id FROM splitwise_expenses WHERE payer_id = ?',
+        [id]
+      );
+      for (const e of cascadedExpenses) {
+        trackDeletedRecord(e.id, 'expense');
       }
     } catch {
       // Fallback if querying sub-records fails
@@ -384,9 +400,9 @@ export class SplitwiseRepository {
     const groupId = dto.groupId || null;
 
     await db.runAsync(
-      `INSERT INTO splitwise_debts (id, person_id, amount, type, description, friend_email, group_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, dto.personId, dto.amount, dto.type, description, friendEmail, groupId, nowStr]
+      `INSERT INTO splitwise_debts (id, person_id, amount, type, description, friend_email, group_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, dto.personId, dto.amount, dto.type, description, friendEmail, groupId, nowStr, nowStr]
     );
 
     DeviceEventEmitter.emit('splitwiseUpdated');
@@ -400,6 +416,7 @@ export class SplitwiseRepository {
       friendEmail: friendEmail ?? undefined,
       groupId: groupId ?? undefined,
       createdAt: nowStr,
+      updatedAt: nowStr,
     };
   }
 
@@ -506,6 +523,8 @@ export class SplitwiseRepository {
     }
 
     if (sets.length > 0) {
+      sets.push('updated_at = ?');
+      params.push(new Date().toISOString());
       params.push(id);
       await db.runAsync(
         `UPDATE splitwise_debts SET ${sets.join(', ')} WHERE id = ?`,
@@ -566,9 +585,9 @@ export class SplitwiseRepository {
     const groupId = dto.groupId || null;
 
     await db.runAsync(
-      `INSERT INTO splitwise_settlements (id, person_id, amount, description, settlement_type, friend_email, group_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, dto.personId, dto.amount, description, settlementType, friendEmail, groupId, nowStr]
+      `INSERT INTO splitwise_settlements (id, person_id, amount, description, settlement_type, friend_email, group_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, dto.personId, dto.amount, description, settlementType, friendEmail, groupId, nowStr, nowStr]
     );
 
     DeviceEventEmitter.emit('splitwiseUpdated');
@@ -582,6 +601,7 @@ export class SplitwiseRepository {
       friendEmail: friendEmail ?? undefined,
       groupId: groupId ?? undefined,
       createdAt: nowStr,
+      updatedAt: nowStr,
     };
   }
 
@@ -676,6 +696,8 @@ export class SplitwiseRepository {
     }
 
     if (sets.length > 0) {
+      sets.push('updated_at = ?');
+      params.push(new Date().toISOString());
       params.push(id);
       await db.runAsync(
         `UPDATE splitwise_settlements SET ${sets.join(', ')} WHERE id = ?`,
@@ -780,9 +802,10 @@ export class SplitwiseRepository {
       }
     }
 
-    const remainingReceivable = Math.max(0, totalOwedToMe - (settledByThem ?? 0));
-    const remainingPayable = Math.max(0, totalIOwe - (settledByYou ?? 0));
-    const netBalance = remainingReceivable - remainingPayable;
+    const netBalance =
+      Math.round((totalOwedToMe - totalIOwe - (settledByThem ?? 0) + (settledByYou ?? 0)) * 100) / 100;
+    const remainingReceivable = netBalance > 0 ? netBalance : 0;
+    const remainingPayable = netBalance < 0 ? Math.abs(netBalance) : 0;
 
     return {
       person,
@@ -812,6 +835,7 @@ export class SplitwiseRepository {
       `SELECT 
         p.id AS person_id,
         p.name AS person_name,
+        p.email AS person_email,
         p.phone AS person_phone,
         p.notes AS person_notes,
         p.created_at AS person_created_at,
@@ -865,6 +889,7 @@ export class SplitwiseRepository {
       const person: SplitwisePerson = {
         id: row.person_id,
         name: row.person_name,
+        email: row.person_email ?? undefined,
         phone: row.person_phone ?? undefined,
         notes: row.person_notes ?? undefined,
         createdAt: row.person_created_at,
@@ -876,9 +901,10 @@ export class SplitwiseRepository {
       const settledByYou = row.total_settled_by_you ?? 0;
       const totalSettled = row.total_settled ?? 0;
 
-      const remainingReceivable = Math.max(0, totalOwedToMe - settledByThem);
-      const remainingPayable = Math.max(0, totalIOwe - settledByYou);
-      const netBalance = remainingReceivable - remainingPayable;
+      const netBalance =
+        Math.round((totalOwedToMe - totalIOwe - settledByThem + settledByYou) * 100) / 100;
+      const remainingReceivable = netBalance > 0 ? netBalance : 0;
+      const remainingPayable = netBalance < 0 ? Math.abs(netBalance) : 0;
 
       return {
         person,
@@ -1515,7 +1541,7 @@ export class SplitwiseRepository {
     await this.ensureSchema();
     const db = getDatabase();
 
-    // Cascades delete group expenses, splits, and members
+    // Cascades delete group expenses, splits, settlements, and members
     const expenses = await db.getAllAsync<{ id: string }>(
       `SELECT id FROM splitwise_expenses WHERE group_id = ?`,
       [id]
@@ -1524,6 +1550,14 @@ export class SplitwiseRepository {
       await db.runAsync(`DELETE FROM splitwise_expense_splits WHERE expense_id = ?`, [exp.id]);
       trackDeletedRecord(exp.id, 'expense');
     }
+    const groupSettlements = await db.getAllAsync<{ id: string }>(
+      `SELECT id FROM splitwise_settlements WHERE group_id = ?`,
+      [id]
+    );
+    for (const settlement of groupSettlements) {
+      trackDeletedRecord(settlement.id, 'settlement');
+    }
+    await db.runAsync(`DELETE FROM splitwise_settlements WHERE group_id = ?`, [id]);
     await db.runAsync(`DELETE FROM splitwise_expenses WHERE group_id = ?`, [id]);
     await db.runAsync(`DELETE FROM splitwise_group_members WHERE group_id = ?`, [id]);
     await db.runAsync(`DELETE FROM splitwise_groups WHERE id = ?`, [id]);

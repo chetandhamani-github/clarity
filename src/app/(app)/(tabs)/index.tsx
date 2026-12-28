@@ -498,13 +498,13 @@ export default function DashboardScreen() {
                 <View style={styles.snapshotCard}>
                   <Text style={styles.snapshotLabel} numberOfLines={1}>INCOME</Text>
                   <Text style={styles.snapshotValue} numberOfLines={1} adjustsFontSizeToFit>
-                    {formatCurrencyPrivacy(monthlyTotals.income, hideBalances)}
+                    {formatCurrencyPrivacy(monthlyTotals.income, false, hideBalances)}
                   </Text>
                 </View>
                 <View style={styles.snapshotCard}>
                   <Text style={styles.snapshotLabel} numberOfLines={1}>EXPENSES</Text>
                   <Text style={styles.snapshotValue} numberOfLines={1} adjustsFontSizeToFit>
-                    {formatCurrencyPrivacy(operationalExpenses, hideBalances)}
+                    {formatCurrencyPrivacy(operationalExpenses, false, hideBalances)}
                   </Text>
                 </View>
                 <View style={styles.snapshotCard}>
@@ -514,7 +514,7 @@ export default function DashboardScreen() {
                     numberOfLines={1}
                     adjustsFontSizeToFit
                   >
-                    {formatCurrencyPrivacy(savedAmount, hideBalances)}
+                    {formatCurrencyPrivacy(savedAmount, false, hideBalances)}
                   </Text>
                 </View>
               </View>
@@ -558,8 +558,8 @@ export default function DashboardScreen() {
                       <View style={styles.budgetRow}>
                         <Text style={styles.budgetType} numberOfLines={1}>Needs ({plan.needsPercent}%)</Text>
                         <Text style={styles.budgetAmount} numberOfLines={1} adjustsFontSizeToFit>
-                          {formatCurrencyPrivacy(budgetProgress.needsSpent, hideBalances)} /{' '}
-                          {formatCurrencyPrivacy(needsLimit, hideBalances)}
+                          {formatCurrencyPrivacy(budgetProgress.needsSpent, false, hideBalances)} /{' '}
+                          {formatCurrencyPrivacy(needsLimit, false, hideBalances)}
                         </Text>
                       </View>
                       <ProgressBar
@@ -573,8 +573,8 @@ export default function DashboardScreen() {
                       <View style={styles.budgetRow}>
                         <Text style={styles.budgetType} numberOfLines={1}>Wants ({plan.wantsPercent}%)</Text>
                         <Text style={styles.budgetAmount} numberOfLines={1} adjustsFontSizeToFit>
-                          {formatCurrencyPrivacy(budgetProgress.wantsSpent, hideBalances)} /{' '}
-                          {formatCurrencyPrivacy(wantsLimit, hideBalances)}
+                          {formatCurrencyPrivacy(budgetProgress.wantsSpent, false, hideBalances)} /{' '}
+                          {formatCurrencyPrivacy(wantsLimit, false, hideBalances)}
                         </Text>
                       </View>
                       <ProgressBar
@@ -588,8 +588,8 @@ export default function DashboardScreen() {
                       <View style={styles.budgetRow}>
                         <Text style={styles.budgetType} numberOfLines={1}>Savings ({plan.savingsPercent}%)</Text>
                         <Text style={styles.budgetAmount} numberOfLines={1} adjustsFontSizeToFit>
-                          {formatCurrencyPrivacy(budgetProgress.savingsSpent, hideBalances)} /{' '}
-                          {formatCurrencyPrivacy(savingsLimit, hideBalances)}
+                          {formatCurrencyPrivacy(budgetProgress.savingsSpent, false, hideBalances)} /{' '}
+                          {formatCurrencyPrivacy(savingsLimit, false, hideBalances)}
                         </Text>
                       </View>
                       <ProgressBar

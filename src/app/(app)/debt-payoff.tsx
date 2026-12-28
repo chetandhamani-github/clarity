@@ -13,7 +13,8 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { useSafeInsets } from '@/hooks/use-safe-insets';
 import { useRouter } from 'expo-router';
 import { useDebtPayoff } from '@/hooks/use-debt-payoff';
-import { formatCurrency, getCurrencySymbol } from '@/utils/format';
+import { useAppStore } from '@/store/use-app-store';
+import { formatCurrencyPrivacy, getCurrencySymbol } from '@/utils/format';
 import type { DebtItem } from '@/services/debt/debt-payoff-service';
 
 const EXTRA_PAYMENT_PRESETS = [0, 1000, 2500, 5000, 10000];
@@ -24,6 +25,7 @@ export default function DebtPayoffScreen() {
   const insets = useSafeInsets();
   const router = useRouter();
   const { showToast } = useToast();
+  const hideBalances = useAppStore((state) => state.hideBalances);
 
   const [strategy, setStrategy] = useState<'avalanche' | 'snowball'>('avalanche');
   const {
@@ -180,7 +182,7 @@ export default function DebtPayoffScreen() {
               <View style={styles.metricGrid}>
                 <View style={styles.metricCol}>
                   <Text style={styles.metricLabel}>Total Debt</Text>
-                  <Text style={styles.metricValue}>{formatCurrency(comparison.totalDebt)}</Text>
+                  <Text style={styles.metricValue}>{formatCurrencyPrivacy(comparison.totalDebt, false, hideBalances)}</Text>
                 </View>
 
                 <View style={[styles.gridDivider, { backgroundColor: colors.surfaceContainerHigh }]} />
@@ -188,7 +190,7 @@ export default function DebtPayoffScreen() {
                 <View style={styles.metricCol}>
                   <Text style={styles.metricLabel}>Total Interest</Text>
                   <Text style={[styles.metricValue, styles.textDanger]}>
-                    {formatCurrency(activeResult?.totalInterestPaid || 0)}
+                    {formatCurrencyPrivacy(activeResult?.totalInterestPaid || 0, false, hideBalances)}
                   </Text>
                 </View>
 
@@ -197,7 +199,7 @@ export default function DebtPayoffScreen() {
                 <View style={styles.metricCol}>
                   <Text style={styles.metricLabel}>Interest Saved</Text>
                   <Text style={[styles.metricValue, styles.textSuccess]}>
-                    {interestSaved > 0 ? formatCurrency(interestSaved) : formatCurrency(0)}
+                    {interestSaved > 0 ? formatCurrencyPrivacy(interestSaved, false, hideBalances) : formatCurrencyPrivacy(0, false, hideBalances)}
                   </Text>
                 </View>
               </View>
@@ -210,7 +212,7 @@ export default function DebtPayoffScreen() {
                   <MaterialIcons name="tune" size={16} color={colors.primary} />
                   <Text style={styles.simTitle}>Extra Monthly Payment</Text>
                 </View>
-                <Text style={styles.simValueText}>{formatCurrency(extraPayment)}/mo</Text>
+                <Text style={styles.simValueText}>{formatCurrencyPrivacy(extraPayment, false, hideBalances)}/mo</Text>
               </View>
 
               <Text style={styles.simSubtitle}>
@@ -239,7 +241,7 @@ export default function DebtPayoffScreen() {
                           { color: isActive ? colors.onPrimary : colors.onSurfaceVariant },
                         ]}
                       >
-                        {amt === 0 ? 'Minimums Only' : `+${formatCurrency(amt)}`}
+                        {amt === 0 ? 'Minimums Only' : `+${formatCurrencyPrivacy(amt, false, hideBalances)}`}
                       </Text>
                     </TouchableOpacity>
                   );
@@ -288,7 +290,7 @@ export default function DebtPayoffScreen() {
                               {item.name}
                             </Text>
                             <Text style={styles.debtTerms}>
-                              {item.interestRate}% APR • Min {formatCurrency(origDebt?.minPayment || 0)}/mo
+                              {item.interestRate}% APR • Min {formatCurrencyPrivacy(origDebt?.minPayment || 0, false, hideBalances)}/mo
                             </Text>
                           </View>
                         </View>
@@ -304,7 +306,7 @@ export default function DebtPayoffScreen() {
                       <View style={styles.debtFooterRow}>
                         <View>
                           <Text style={styles.debtBalanceLabel}>Outstanding Balance</Text>
-                          <Text style={styles.debtBalanceVal}>{formatCurrency(item.balance)}</Text>
+                          <Text style={styles.debtBalanceVal}>{formatCurrencyPrivacy(item.balance, false, hideBalances)}</Text>
                         </View>
 
                         <View style={styles.alignEnd}>
@@ -506,14 +508,14 @@ const getStyles = (colors: ThemeColors) => {
     },
     heroLabel: {
       ...typography.labelMd,
-      fontFamily: 'Manrope_800ExtraBold',
+      fontFamily: 'Manrope_700Bold',
       fontSize: 9,
       color: colors.primary,
       letterSpacing: 0.5,
     },
     heroTargetDate: {
       ...typography.labelMd,
-      fontFamily: 'Manrope_800ExtraBold',
+      fontFamily: 'Manrope_700Bold',
       fontSize: 22,
       color: colors.onSurface,
       marginTop: 2,
@@ -660,7 +662,7 @@ const getStyles = (colors: ThemeColors) => {
     },
     rankBadgeText: {
       ...typography.labelMd,
-      fontFamily: 'Manrope_800ExtraBold',
+      fontFamily: 'Manrope_700Bold',
       fontSize: 11,
     },
     debtName: {

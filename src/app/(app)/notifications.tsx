@@ -94,8 +94,12 @@ export default function NotificationsScreen() {
       );
       markAsRead(id);
     }
-    if (url) {
-      router.navigate(url as any);
+    if (url && typeof url === 'string' && url.startsWith('/') && !url.startsWith('//')) {
+      try {
+        router.navigate(url as never);
+      } catch {
+        // Ignore invalid persisted action URLs
+      }
     }
   };
 

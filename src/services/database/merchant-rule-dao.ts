@@ -86,10 +86,14 @@ export async function findCategoryForMerchant(merchant: string): Promise<string 
   const db = getDatabase();
   const merchantLower = merchant.trim().toLowerCase();
 
-  // 1. Direct exact or pattern match
+  const escaped = merchantLower.replace(/[\\%_]/g, '\\$&');
+  // 1. Direct exact or pattern match (single-quoted literal for SQLITE_DQS=0 compatibility)
   const directMatch = await db.getFirstAsync<{ category: string }>(
-    'SELECT category FROM merchant_category_rules WHERE merchant_pattern = ? OR ? LIKE "%" || merchant_pattern || "%" ORDER BY length(merchant_pattern) DESC LIMIT 1',
-    [merchantLower, merchantLower]
+    `SELECT category FROM merchant_category_rules
+     WHERE merchant_pattern = ?
+        OR ? LIKE '%' || REPLACE(REPLACE(REPLACE(merchant_pattern, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%' ESCAPE '\\'
+     ORDER BY length(merchant_pattern) DESC LIMIT 1`,
+    [merchantLower, escaped]
   );
 
   return directMatch ? directMatch.category : null;

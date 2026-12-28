@@ -15,7 +15,7 @@ const SUMMARY =
 const REFUND_POSTED =
   /\b(?:refunded|reversed|credited back|(?:refund|reversal)\b[^\n!?]{0,80}\b(?:credited|received|completed|processed to))\b/i;
 const DEBIT =
-  /\b(?:debited|paid|sent|spent|withdrawn|deducted|charged|transferred|swiped|utili[sz]ed|purchased|dr|(?:debit |credit )?card(?: ending)?[ x*•\d]{0,20}(?:was )?used|cash withdrawal (?:successful|completed))\b/i;
+  /\b(?:debited|paid|sent|spent|withdrawn|deducted|charged|transferred|swiped|utili[sz]ed|purchased|dr\b(?!\.)|(?:debit |credit )?card(?: ending)?[ x*•\d]{0,20}(?:was )?used|cash withdrawal (?:successful|completed))\b/i;
 const CREDIT =
   /\b(?:credited|received|deposited|refunded|reversed|cr|added to (?:your )?(?:wallet|account|a\/c))\b/i;
 const INCOMING =
@@ -29,7 +29,7 @@ const CTA =
 const BALANCE =
   /\b(?:bal(?:ance)?|avl\.? bal(?:ance)?|available balance|closing balance|current balance)\b/i;
 const BALANCE_BEFORE =
-  /\b(?:bal(?:ance)?|balance (?:in|for) (?:your )?(?:a\/?c|account) [x*•\d]+)\.?\s*(?:(?:is|was|of)\s*)?[:-]?\s*$/i;
+  /\b(?:bal(?:ance)?(?: (?:in|for) (?:your )?(?:a\/?c|account) [x*•\d]+)?)\.?\s*(?:(?:is|was|of)\s*)?[:-]?\s*$/i;
 const DATED_BALANCE =
   /\b(?:bal(?:ance)?|limit|outstanding) (?:as (?:of|on)|on) [\da-z:/., -]{1,40}$/i;
 const BALANCE_AFTER =
@@ -131,7 +131,7 @@ export function identifyPayment(raw: string): PaymentDecision {
   if (AUTHENTICATION.test(raw)) return { status: 'ignore', reason: 'OTP' };
   // A promised reward can follow a completed debit in a separate sentence.
   const withoutOffers = raw.replace(
-    /(?:₹[\d,.]+ )?\bcashback\b[^\n!?]{0,45}\bwill be credited\b[^\n!?]*/gi,
+    /(?:(?:₹|rs\.?|inr)\s*[\d,.]+\s+)?\bcashback\b[^\n!?]{0,45}\bwill be credited\b[^\n!?]*/gi,
     ''
   );
   if (REQUEST.test(raw) || UNCONFIRMED.test(withoutOffers))

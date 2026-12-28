@@ -75,6 +75,23 @@ function formatMonthYear(monthsFromNow: number): string {
   return `${monthNames[d.getMonth()]} ${d.getFullYear()}`;
 }
 
+function toMonthlyEquivalent(amount: number, frequency: string): number {
+  const safe = Number.isFinite(amount) && amount > 0 ? amount : 0;
+  switch (frequency) {
+    case 'daily':
+      return safe * 30;
+    case 'weekly':
+      return safe * (52 / 12);
+    case 'quarterly':
+      return safe / 3;
+    case 'yearly':
+      return safe / 12;
+    case 'monthly':
+    default:
+      return safe;
+  }
+}
+
 /**
  * Discovers and formats all active liabilities and debt accounts from the database.
  */
@@ -92,22 +109,24 @@ export async function getActiveDebtList(): Promise<DebtItem[]> {
     const rawBalance = Math.abs(acc.balance);
     if (rawBalance <= 0) continue;
 
-    // Match recurring EMIs / payments (Clarity logs debt payments as transfers to liability accounts or expenses)
-    const matchedRecurring = activeRecurring.find(
-      (r) =>
-        (r.type === 'transfer' && r.toAccountId === acc.id) ||
-        (r.accountId === acc.id && r.type === 'expense')
-    );
+    // Sum all active recurring EMIs / payments normalized to monthly
+    const matchedMonthlyTotal = activeRecurring
+      .filter(
+        (r) =>
+          (r.type === 'transfer' && r.toAccountId === acc.id) ||
+          (r.accountId === acc.id && r.type === 'expense')
+      )
+      .reduce((sum, r) => sum + toMonthlyEquivalent(r.amount, r.frequency), 0);
 
     // Compute minimum monthly payment
     let minPayment = 0;
-    if (matchedRecurring && matchedRecurring.amount > 0) {
-      minPayment = matchedRecurring.amount;
+    if (matchedMonthlyTotal > 0) {
+      minPayment = Math.round(matchedMonthlyTotal * 100) / 100;
     } else if (acc.type === 'credit') {
       // Standard 5% minimum payment on credit card balance, min ₹500
       minPayment = Math.max(500, Math.round(rawBalance * 0.05));
     } else {
-      // Standard loan amortized estimate: approx 3% of principal
+      // Standard loan amortized estimate: approx 3.5% of principal
       minPayment = Math.max(1000, Math.round(rawBalance * 0.035));
     }
 
@@ -134,7 +153,8 @@ export async function getActiveDebtList(): Promise<DebtItem[]> {
 export function simulateDebtStrategy(
   debts: DebtItem[],
   strategy: 'snowball' | 'avalanche',
-  extraMonthlyPayment: number = 0
+  extraMonthlyPayment: number = 0,
+  rolloverEnabled: boolean = true
 ): DebtStrategyResult {
   if (debts.length === 0) {
     return {
@@ -192,11 +212,13 @@ export function simulateDebtStrategy(
       }
     }
 
-    // 2. Pay minimums on all active debts
+    // 2. Pay minimums on all active debts (carry unused remainder & freed minimums into same month)
     let freedUpFromPayoff = 0;
+    let unusedMinRemainder = 0;
     for (const d of active) {
       if (!d.isPaid) {
         const payment = Math.min(d.balance, d.minPayment);
+        const leftover = d.minPayment - payment;
         d.balance -= payment;
 
         if (d.balance <= 0.01) {
@@ -205,13 +227,19 @@ export function simulateDebtStrategy(
           d.payoffMonth = month;
           paidOffThisMonth.push(d.name);
           freedUpFromPayoff += d.originalMinPayment;
+          if (rolloverEnabled && leftover > 0) {
+            unusedMinRemainder += leftover;
+          }
         }
       }
     }
 
     // 3. Roll extra cash + freed minimums into the top priority active debt
-    let extraAvailable = extraMonthlyPayment + rolledOverExtra;
-    rolledOverExtra += freedUpFromPayoff;
+    let extraAvailable =
+      extraMonthlyPayment + (rolloverEnabled ? rolledOverExtra + unusedMinRemainder : 0);
+    if (rolloverEnabled) {
+      rolledOverExtra += freedUpFromPayoff;
+    }
 
     for (const d of active) {
       if (!d.isPaid && extraAvailable > 0) {
@@ -224,7 +252,9 @@ export function simulateDebtStrategy(
           d.balance = 0;
           d.payoffMonth = month;
           paidOffThisMonth.push(d.name);
-          rolledOverExtra += d.originalMinPayment;
+          if (rolloverEnabled) {
+            rolledOverExtra += d.originalMinPayment;
+          }
         }
       }
     }
@@ -276,7 +306,8 @@ export function calculateDebtComparison(
 ): DebtPayoffComparison {
   const totalDebt = debts.reduce((sum, d) => sum + d.balance, 0);
 
-  const baseline = simulateDebtStrategy(debts, 'snowball', 0);
+  // Pure minimums-only baseline (no snowball rollover)
+  const baseline = simulateDebtStrategy(debts, 'snowball', 0, false);
   const snowball = simulateDebtStrategy(debts, 'snowball', extraMonthlyPayment);
   const avalanche = simulateDebtStrategy(debts, 'avalanche', extraMonthlyPayment);
 

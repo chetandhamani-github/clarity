@@ -139,8 +139,8 @@ function ChatMessageBubbleComponent({
             <MaterialIcons
               name="done-all"
               size={14}
-              color="rgba(255, 255, 255, 0.75)"
-              style={styles.readReceiptIcon}
+              color={colors.onPrimary}
+              style={[styles.readReceiptIcon, styles.userMetaMuted]}
             />
           )}
         </View>
@@ -443,7 +443,11 @@ export default function CopilotScreen() {
       const normalizedRoute = actionRoute
         .replace('/(tabs)/', '/')
         .replace('/(app)/(tabs)/', '/(app)/');
-      router.navigate(normalizedRoute as any);
+      if (!normalizedRoute.startsWith('/') || normalizedRoute.startsWith('//')) {
+        router.navigate('/(app)/plan');
+        return;
+      }
+      router.navigate(normalizedRoute as never);
     } catch {
       router.navigate('/(app)/plan');
     }
@@ -824,7 +828,11 @@ const getStyles = (colors: ThemeColors) => {
       fontSize: 10,
     },
     timestampUser: {
-      color: 'rgba(255, 255, 255, 0.75)',
+      color: colors.onPrimary,
+      opacity: 0.75,
+    },
+    userMetaMuted: {
+      opacity: 0.75,
     },
     timestampAssistant: {
       color: colors.onSurfaceVariant,

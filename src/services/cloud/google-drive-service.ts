@@ -628,7 +628,7 @@ export async function uploadBackup(
 
     if (fileId && options?.pinRevision) {
       try {
-        const revUrl = `${DRIVE_FILES_ENDPOINT}/${fileId}/revisions?fields=revisions(id)&orderBy=modifiedTime%20desc`;
+        const revUrl = `${DRIVE_FILES_ENDPOINT}/${fileId}/revisions?fields=revisions(id,modifiedTime)`;
         const revRes = await fetchWithTimeout(revUrl, { headers: { Authorization: `Bearer ${accessToken}` } });
         if (revRes.ok) {
           const revData = await revRes.json();

@@ -548,6 +548,10 @@ export async function evaluateAccountBalanceAlerts(account: {
       return;
     }
 
+    if (!['savings', 'current', 'checking', 'wallet'].includes(account.type)) {
+      return;
+    }
+
     if (account.balance < 0) {
       // Overdraft / negative balance alert
       const existingAlert = await db.getFirstAsync<{ id: string }>(

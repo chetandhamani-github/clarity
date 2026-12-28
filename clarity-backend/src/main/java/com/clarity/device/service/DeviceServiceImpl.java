@@ -1,7 +1,10 @@
 package com.clarity.device.service;
 
 import com.clarity.auth.entity.User;
+import com.clarity.auth.entity.UserSession;
 import com.clarity.auth.repository.UserRepository;
+import com.clarity.auth.repository.UserSessionRepository;
+import com.clarity.auth.service.SessionTokenHasher;
 import com.clarity.device.dto.DeviceRegistrationRequest;
 import com.clarity.device.dto.DeviceRegistrationResponse;
 import com.clarity.device.dto.DeviceStatusResponse;
@@ -31,6 +34,12 @@ public class DeviceServiceImpl implements DeviceService {
     private final DeviceRepository deviceRepository;
     private final ObjectProvider<UserRepository> userRepositoryProvider;
     private final ObjectProvider<PlatformTransactionManager> transactionManagerProvider;
+    private ObjectProvider<UserSessionRepository> userSessionRepositoryProvider;
+
+    @Autowired
+    public void setUserSessionRepositoryProvider(ObjectProvider<UserSessionRepository> provider) {
+        this.userSessionRepositoryProvider = provider;
+    }
 
     @Autowired
     public DeviceServiceImpl(
@@ -97,10 +106,17 @@ public class DeviceServiceImpl implements DeviceService {
             device = byKey.get();
             if (byInstall.isPresent() && !byInstall.get().getId().equals(device.getId())) {
                 Device staleInstallRow = byInstall.get();
-                mergeDuplicateDevice(device, staleInstallRow);
-                deviceRepository.delete(staleInstallRow);
-                deviceRepository.flush();
-                device.setInstallationId(installationId);
+                boolean sameOwner = staleInstallRow.getUserId() == null
+                        || staleInstallRow.getUserId().equals(authenticatedUserId)
+                        || (device.getUserId() != null && device.getUserId().equals(staleInstallRow.getUserId()));
+                if (sameOwner) {
+                    mergeDuplicateDevice(device, staleInstallRow);
+                    deviceRepository.delete(staleInstallRow);
+                    deviceRepository.flush();
+                    device.setInstallationId(installationId);
+                } else {
+                    log.warn("Skipped merging stale install row {} owned by a different user", staleInstallRow.getId());
+                }
             } else if (!installationId.equals(device.getInstallationId())) {
                 int currentCount = device.getInstallCount() != null ? device.getInstallCount() : 1;
                 device.setInstallCount(currentCount + 1);
@@ -234,13 +250,31 @@ public class DeviceServiceImpl implements DeviceService {
             device.setAnonymousUserId(anonymousUserId);
         }
         if (authenticatedUserId != null) {
-            device.setUserId(authenticatedUserId);
+            if (device.getUserId() == null || device.getUserId().equals(authenticatedUserId)) {
+                device.setUserId(authenticatedUserId);
+            } else {
+                log.warn("Skipped rebinding device {} already linked to another user", device.getId());
+            }
         }
     }
 
     private UUID resolveAuthenticatedUserId(String authHeader) {
         String token = extractBearerToken(authHeader);
-        if (token == null || userRepositoryProvider == null) {
+        if (token == null) {
+            return null;
+        }
+        UserSessionRepository sessionRepo = userSessionRepositoryProvider != null
+                ? userSessionRepositoryProvider.getIfAvailable()
+                : null;
+        if (sessionRepo != null) {
+            String tokenHash = SessionTokenHasher.sha256Hex(token);
+            Optional<UserSession> sessionOpt =
+                    sessionRepo.findByTokenHashAndRevokedAtIsNullAndExpiresAtAfter(tokenHash, Instant.now());
+            if (sessionOpt.isPresent()) {
+                return sessionOpt.get().getUserId();
+            }
+        }
+        if (userRepositoryProvider == null) {
             return null;
         }
         UserRepository userRepository = userRepositoryProvider.getIfAvailable();

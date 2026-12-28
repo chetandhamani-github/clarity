@@ -9,6 +9,7 @@ export default [
       'dist/**',
       '.expo/**',
       'clarity-backend/**',
+      'clarity-admin/**',
       'coverage/**',
       'assets/**',
     ],

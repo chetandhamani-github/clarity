@@ -245,7 +245,7 @@ export default function AnalyticsScreen() {
                         numberOfLines={1}
                       >
                         {netCashFlow >= 0 ? '+' : ''}
-                        {formatCurrencyPrivacy(netCashFlow, hideBalances)}
+                        {formatCurrencyPrivacy(netCashFlow, false, hideBalances)}
                       </Text>
                     </View>
                   </View>
@@ -257,7 +257,7 @@ export default function AnalyticsScreen() {
                       adjustsFontSizeToFit
                       minimumFontScale={0.75}
                     >
-                      {formatCurrencyPrivacy(totals.income, hideBalances)}
+                      {formatCurrencyPrivacy(totals.income, false, hideBalances)}
                     </Text>
                     <Text style={styles.inOutLabel}>In</Text>
                     <Text style={styles.inOutDivider}>/</Text>
@@ -267,7 +267,7 @@ export default function AnalyticsScreen() {
                       adjustsFontSizeToFit
                       minimumFontScale={0.75}
                     >
-                      {formatCurrencyPrivacy(totals.expenses, hideBalances)}
+                      {formatCurrencyPrivacy(totals.expenses, false, hideBalances)}
                     </Text>
                     <Text style={styles.inOutLabel}>Out</Text>
                   </View>
@@ -534,7 +534,7 @@ export default function AnalyticsScreen() {
                               </Text>
                             </View>
                             <Text style={styles.categoryAmount} numberOfLines={1}>
-                              {formatCurrencyPrivacy(cat.spent, hideBalances)}
+                              {formatCurrencyPrivacy(cat.spent, false, hideBalances)}
                             </Text>
                           </View>
                           <View style={styles.progressBarTrack}>
@@ -585,7 +585,7 @@ export default function AnalyticsScreen() {
                         </View>
                         <View style={styles.listItemRight}>
                           <Text style={styles.listItemAmount} numberOfLines={1}>
-                            {formatCurrencyPrivacy(m.total, hideBalances)}
+                            {formatCurrencyPrivacy(m.total, false, hideBalances)}
                           </Text>
                         </View>
                       </View>
@@ -641,7 +641,7 @@ export default function AnalyticsScreen() {
                         </View>
                         <View style={styles.listItemRight}>
                           <Text style={styles.listItemAmount} numberOfLines={1}>
-                            {formatCurrencyPrivacy(tx.amount, hideBalances)}
+                            {formatCurrencyPrivacy(tx.amount, false, hideBalances)}
                           </Text>
                           <MaterialIcons name="delete-outline" size={18} color={colors.outline} />
                         </View>

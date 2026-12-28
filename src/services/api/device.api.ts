@@ -102,7 +102,7 @@ export async function checkDeviceStatus(customInstallationId?: string): Promise<
   try {
     const [deviceStatusRes, remoteConfig] = await Promise.all([
       apiClient.get<DeviceStatusResponse>(
-        `/api/v1/devices/${installationId}/status`,
+        `/api/v1/devices/${encodeURIComponent(installationId)}/status`,
         deviceKey ? { headers: { 'X-Device-Key': deviceKey } } : undefined
       ),
       fetchRemoteConfig(),

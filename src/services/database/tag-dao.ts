@@ -58,18 +58,28 @@ export async function getOrCreateTag(name: string, color?: string): Promise<Tag>
 
 export async function setTransactionTags(transactionId: string, tagNames: string[]): Promise<void> {
   const db = getDatabase();
+  const validNames = (tagNames ?? [])
+    .map((n) => n.trim().toLowerCase().replace(/^#/, ''))
+    .filter((n) => n.length > 0);
+  const resolvedTags: Tag[] = [];
+  for (const name of new Set(validNames)) {
+    resolvedTags.push(await getOrCreateTag(name));
+  }
 
-  // Clear existing tags for this transaction
-  await db.runAsync('DELETE FROM transaction_tags WHERE transaction_id = ?', [transactionId]);
+  const replace = async () => {
+    await db.runAsync('DELETE FROM transaction_tags WHERE transaction_id = ?', [transactionId]);
+    for (const tag of resolvedTags) {
+      await db.runAsync(
+        'INSERT OR IGNORE INTO transaction_tags (transaction_id, tag_id) VALUES (?, ?)',
+        [transactionId, tag.id]
+      );
+    }
+  };
 
-  if (!tagNames || tagNames.length === 0) return;
-
-  for (const rawName of tagNames) {
-    const tag = await getOrCreateTag(rawName);
-    await db.runAsync(
-      'INSERT OR IGNORE INTO transaction_tags (transaction_id, tag_id) VALUES (?, ?)',
-      [transactionId, tag.id]
-    );
+  if (typeof db.withTransactionAsync === 'function') {
+    await db.withTransactionAsync(replace);
+  } else {
+    await replace();
   }
 }
 

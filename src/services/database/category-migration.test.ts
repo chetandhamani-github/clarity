@@ -16,6 +16,7 @@ interface RowMap {
     type: string;
     category: string;
     splits_json: string | null;
+    parsed_tx_id?: string | null;
   }[];
   recurring_transactions: {
     id: string;
@@ -246,5 +247,47 @@ describe('canonicalizeLegacyCategories', () => {
       updatedMerchantRules: 0,
       updatedSmartRules: 0,
     });
+  });
+
+  it('repairs legacy Splitwise settlement income rows from debt categories to Refunds', async () => {
+    const { db, state } = createMockDb({
+      budget_categories: [],
+      transactions: [
+        {
+          id: 'tx-s1',
+          type: 'income',
+          category: 'Loan & Debt Repayment',
+          splits_json: null,
+          parsed_tx_id: 'splitwise_settlement_1',
+        },
+        {
+          id: 'tx-s2',
+          type: 'income',
+          category: 'Loans & EMI',
+          splits_json: null,
+          parsed_tx_id: 'splitwise_settlement_2',
+        },
+        {
+          id: 'tx-s3',
+          type: 'expense',
+          category: 'Loan & Debt Repayment',
+          splits_json: null,
+          parsed_tx_id: 'splitwise_settlement_3',
+        },
+      ],
+      recurring_transactions: [],
+      parsed_transactions: [],
+      merchant_category_rules: [],
+      smart_rules: [],
+    });
+
+    const first = await canonicalizeLegacyCategories(db, { seedMissing: false });
+    expect(first.updatedTransactions).toBe(3);
+    expect(state.transactions.find((t) => t.id === 'tx-s1')?.category).toBe('Refunds');
+    expect(state.transactions.find((t) => t.id === 'tx-s2')?.category).toBe('Refunds');
+    expect(state.transactions.find((t) => t.id === 'tx-s3')?.category).toBe('Loans & EMI');
+
+    const second = await canonicalizeLegacyCategories(db, { seedMissing: false });
+    expect(second.updatedTransactions).toBe(0);
   });
 });

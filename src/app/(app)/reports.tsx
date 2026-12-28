@@ -6,7 +6,8 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useSafeInsets } from '@/hooks/use-safe-insets';
 import { useMonthlyReports } from '@/hooks/use-transactions';
-import { formatCurrency } from '@/utils/format';
+import { useAppStore } from '@/store/use-app-store';
+import { formatCurrencyPrivacy } from '@/utils/format';
 
 export default function ReportsScreen() {
   const { colors } = useTheme();
@@ -14,6 +15,7 @@ export default function ReportsScreen() {
   const router = useRouter();
   const insets = useSafeInsets();
   const { reports, isLoading } = useMonthlyReports();
+  const hideBalances = useAppStore((state) => state.hideBalances);
 
   const getMonthName = (datePrefix: string) => {
     const [year, month] = datePrefix.split('-');
@@ -84,7 +86,7 @@ export default function ReportsScreen() {
                           adjustsFontSizeToFit
                           minimumFontScale={0.75}
                         >
-                          {formatCurrency(report.income)}
+                          {formatCurrencyPrivacy(report.income, false, hideBalances)}
                         </Text>
                       </View>
                       <View style={styles.gridItem}>
@@ -95,7 +97,7 @@ export default function ReportsScreen() {
                           adjustsFontSizeToFit
                           minimumFontScale={0.75}
                         >
-                          {formatCurrency(report.expenses)}
+                          {formatCurrencyPrivacy(report.expenses, false, hideBalances)}
                         </Text>
                       </View>
                       <View style={styles.gridItem}>

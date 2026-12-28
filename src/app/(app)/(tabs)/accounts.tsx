@@ -16,10 +16,7 @@ import { LineChart } from 'react-native-gifted-charts';
 import { useAccounts, useSetPrimaryAccount } from '@/hooks/use-accounts';
 import { useAccountHistory } from '@/hooks/use-transactions';
 import { usePortfolioSummary } from '@/hooks/use-investments';
-import {
-  formatCurrency,
-  formatCurrencyPrivacy,
-} from '@/utils/format';
+import { formatCurrencyPrivacy } from '@/utils/format';
 import { summarizeAccounts } from '@/utils/account-metrics';
 import { normalizeLineChartValues, padChartHistory } from '@/utils/chart-utils';
 import { getLocalTodayYmd } from '@/utils/date';
@@ -91,7 +88,9 @@ export default function AccountsScreen({ showBack = false }: AccountsScreenProps
         }
       />
 
-      {accounts.length === 0 ? (
+      {isLoading && accounts.length === 0 ? (
+        <AccountsSkeleton />
+      ) : accounts.length === 0 ? (
         <View style={styles.emptyContainer}>
           <View style={[styles.emptyIconCircle, { backgroundColor: colors.surfaceContainerLow }]}>
             <MaterialIcons name="account-balance" size={48} color={colors.primary} />
@@ -482,13 +481,20 @@ function AccountDetailCard({
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
+    const clampDayDate = (year: number, monthIndex: number, day: number) => {
+      const normYear = year + Math.floor(monthIndex / 12);
+      const normMonth = ((monthIndex % 12) + 12) % 12;
+      const maxDay = new Date(normYear, normMonth + 1, 0).getDate();
+      return new Date(normYear, normMonth, Math.min(Math.max(1, day), maxDay));
+    };
+
     let nextStatementText = '—';
     if (account.billingCycleDay) {
       const year = today.getFullYear();
       const month = today.getMonth();
-      let candidate = new Date(year, month, account.billingCycleDay);
+      let candidate = clampDayDate(year, month, account.billingCycleDay);
       if (candidate < today) {
-        candidate = new Date(year, month + 1, account.billingCycleDay);
+        candidate = clampDayDate(year, month + 1, account.billingCycleDay);
       }
       nextStatementText = candidate.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
     }
@@ -498,12 +504,12 @@ function AccountDetailCard({
     if (account.dueDay) {
       const year = today.getFullYear();
       const month = today.getMonth();
-      let candidate = new Date(year, month, account.dueDay);
+      let candidate = clampDayDate(year, month, account.dueDay);
       if (candidate < today) {
-        candidate = new Date(year, month + 1, account.dueDay);
+        candidate = clampDayDate(year, month + 1, account.dueDay);
       }
       nextDueDateText = candidate.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-      daysUntilDue = Math.ceil((candidate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+      daysUntilDue = Math.round((candidate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
     }
 
     return {
@@ -718,10 +724,10 @@ function AccountDetailCard({
 
               <View style={styles.utilizationFooterRow}>
                 <Text style={styles.utilizationSubtext} numberOfLines={1}>
-                  Used: {formatCurrency(creditDetails.spent)} / Limit: {formatCurrency(creditDetails.limit)}
+                  Used: {formatCurrencyPrivacy(creditDetails.spent, false, hideBalances)} / Limit: {formatCurrencyPrivacy(creditDetails.limit, false, hideBalances)}
                 </Text>
                 <Text style={[styles.utilizationSubtext, { color: colors.primary }, styles.boldFont]} numberOfLines={1}>
-                  {formatCurrency(creditDetails.available)} available
+                  {formatCurrencyPrivacy(creditDetails.available, false, hideBalances)} available
                 </Text>
               </View>
             </View>
@@ -788,6 +794,101 @@ function AccountDetailCard({
           <MaterialIcons name="payment" size={18} color={colors.onPrimary} />
           <Text style={styles.payBillButtonText} numberOfLines={1}>Pay Bill / Settle Debt</Text>
         </TouchableOpacity>
+      )}
+
+      {(account.type === 'loan' || account.type === 'borrowed') && (
+        <TouchableOpacity
+          style={
+            hasOutstandingDebt && onSettleDebt
+              ? [styles.importStatementButton, styles.importStatementMarginCompact]
+              : styles.payBillButton
+          }
+          onPress={() =>
+            router.navigate({
+              pathname: '/(app)/add-transaction',
+              params: {
+                type: 'transfer',
+                accountId: account.id,
+              },
+            })
+          }
+          activeOpacity={0.8}
+        >
+          <MaterialIcons
+            name="south-west"
+            size={18}
+            color={hasOutstandingDebt && onSettleDebt ? colors.primary : colors.onPrimary}
+          />
+          <Text
+            style={
+              hasOutstandingDebt && onSettleDebt
+                ? styles.importStatementButtonText
+                : styles.payBillButtonText
+            }
+            numberOfLines={1}
+          >
+            {hasOutstandingDebt ? 'Record Borrowed / More Loan' : 'Record Borrowed / Loan'}
+          </Text>
+        </TouchableOpacity>
+      )}
+
+      {account.type === 'lent' && (
+        <>
+          {account.balance > 0 && (
+            <TouchableOpacity
+              style={styles.payBillButton}
+              onPress={() =>
+                router.navigate({
+                  pathname: '/(app)/add-transaction',
+                  params: {
+                    type: 'transfer',
+                    accountId: account.id,
+                    amount: account.balance.toString(),
+                  },
+                })
+              }
+              activeOpacity={0.8}
+            >
+              <MaterialIcons name="call-received" size={18} color={colors.onPrimary} />
+              <Text style={styles.payBillButtonText} numberOfLines={1}>
+                Record Got Back
+              </Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity
+            style={
+              account.balance > 0
+                ? [styles.importStatementButton, styles.importStatementMarginCompact]
+                : styles.payBillButton
+            }
+            onPress={() =>
+              router.navigate({
+                pathname: '/(app)/add-transaction',
+                params: {
+                  type: 'transfer',
+                  toAccountId: account.id,
+                },
+              })
+            }
+            activeOpacity={0.8}
+          >
+            <MaterialIcons
+              name="north-east"
+              size={18}
+              color={account.balance > 0 ? colors.primary : colors.onPrimary}
+            />
+            <Text
+              style={
+                account.balance > 0
+                  ? styles.importStatementButtonText
+                  : styles.payBillButtonText
+              }
+              numberOfLines={1}
+            >
+              Record Lent Money
+            </Text>
+          </TouchableOpacity>
+        </>
       )}
 
       {supportsStatementImport(account.type) && (

@@ -1,5 +1,6 @@
 import { DeviceEventEmitter } from 'react-native';
 import { findMatchingUnpaidBill, markBillAsPaid } from '@/services/database/bill-dao';
+import { getTransactionDay } from '@/utils/format';
 import { BillService } from '@/modules/bills/services/BillService';
 import { insertNotification } from '@/services/database/notification-dao';
 import { formatCurrency } from '@/utils/format';
@@ -13,13 +14,14 @@ export class BillSettlementEngine {
     transaction: Pick<Transaction, 'id' | 'merchant' | 'amount' | 'type' | 'date' | 'category'>
   ): Promise<{ settled: boolean; bill?: BillReminder; nextBill?: BillReminder }> {
     // Only expense transactions (or credit card payments) can settle bills
-    if (transaction.type !== 'expense') {
+    if (transaction.type !== 'expense' && transaction.type !== 'transfer') {
       return { settled: false };
     }
 
     try {
       let modernSettled = false;
       let modernBillerName = '';
+      const txDay = getTransactionDay(transaction.date) || transaction.date.split('T')[0];
 
       // 1. Settle in modern Bills module (displayed in UI)
       try {
@@ -31,7 +33,7 @@ export class BillSettlementEngine {
         if (modernMatched) {
           await BillService.markBillPaid(
             modernMatched.id,
-            transaction.date.split('T')[0],
+            txDay,
             transaction.id
           );
           modernSettled = true;

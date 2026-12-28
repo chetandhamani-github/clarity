@@ -18,13 +18,13 @@ import { invalidateAnalyticsAndHealthQueries } from '@/hooks/use-financial-healt
 
 export function useBudgetPlan(month?: number, year?: number) {
   const isSpecificMonth = month !== undefined && year !== undefined;
-  const { data, isLoading, refetch } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: isSpecificMonth ? ['budgetPlan', month, year] : ['budgetPlan'],
     queryFn: () =>
       isSpecificMonth ? getBudgetPlanForMonth(month, year) : getCurrentBudgetPlan(),
   });
 
-  return { plan: data || null, isLoading, refetch };
+  return { plan: data || null, isLoading, isError, error, refetch };
 }
 
 export function useUpdateBudgetPlan() {
@@ -40,20 +40,23 @@ export function useUpdateBudgetPlan() {
   });
 
   return {
-    mutate: (data: Omit<BudgetPlan, 'id'>, options?: { onSuccess?: () => void }) => {
-      mutation.mutate(data, { onSuccess: options?.onSuccess });
+    mutate: (
+      data: Omit<BudgetPlan, 'id'>,
+      options?: { onSuccess?: () => void; onError?: (error: Error) => void }
+    ) => {
+      mutation.mutate(data, { onSuccess: options?.onSuccess, onError: options?.onError });
     },
     isPending: mutation.isPending,
   };
 }
 
 export function useCategories() {
-  const { data, isLoading, refetch } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['categories'],
     queryFn: () => getAllCategories(),
   });
 
-  return { categories: data || [], isLoading, refetch };
+  return { categories: data || [], isLoading, isError, error, refetch };
 }
 
 export function useCreateCategory() {
@@ -64,13 +67,17 @@ export function useCreateCategory() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['categories'] });
       queryClient.invalidateQueries({ queryKey: ['categorySpending'] });
+      invalidateAnalyticsAndHealthQueries(queryClient);
       queueAutoBackup('create-category');
     },
   });
 
   return {
-    mutate: (data: Omit<BudgetCategory, 'id'>, options?: { onSuccess?: () => void }) => {
-      mutation.mutate(data, { onSuccess: options?.onSuccess });
+    mutate: (
+      data: Omit<BudgetCategory, 'id'>,
+      options?: { onSuccess?: () => void; onError?: (error: Error) => void }
+    ) => {
+      mutation.mutate(data, { onSuccess: options?.onSuccess, onError: options?.onError });
     },
     isPending: mutation.isPending,
   };
@@ -94,6 +101,7 @@ export function useUpdateCategory() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['categories'] });
       queryClient.invalidateQueries({ queryKey: ['categorySpending'] });
+      invalidateAnalyticsAndHealthQueries(queryClient);
       queueAutoBackup('update-category');
     },
   });
@@ -102,9 +110,9 @@ export function useUpdateCategory() {
     mutate: (
       id: string,
       data: Partial<Omit<BudgetCategory, 'id'>>,
-      options?: { onSuccess?: () => void }
+      options?: { onSuccess?: () => void; onError?: (error: Error) => void }
     ) => {
-      mutation.mutate({ id, data }, { onSuccess: options?.onSuccess });
+      mutation.mutate({ id, data }, { onSuccess: options?.onSuccess, onError: options?.onError });
     },
     isPending: mutation.isPending,
   };
@@ -118,20 +126,24 @@ export function useDeleteCategory() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['categories'] });
       queryClient.invalidateQueries({ queryKey: ['categorySpending'] });
+      invalidateAnalyticsAndHealthQueries(queryClient);
       queueAutoBackup('delete-category');
     },
   });
 
   return {
-    mutate: (id: string, options?: { onSuccess?: () => void }) => {
-      mutation.mutate(id, { onSuccess: options?.onSuccess });
+    mutate: (
+      id: string,
+      options?: { onSuccess?: () => void; onError?: (error: Error) => void }
+    ) => {
+      mutation.mutate(id, { onSuccess: options?.onSuccess, onError: options?.onError });
     },
     isPending: mutation.isPending,
   };
 }
 
 export function useCategorySpending(month: number, year: number) {
-  const { data, isLoading, refetch } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['categorySpending', month, year],
     queryFn: async () => {
       const categories = await getAllCategories();
@@ -139,29 +151,36 @@ export function useCategorySpending(month: number, year: number) {
         (cat) => resolveCategoryKind(cat.name, cat.kind) === 'expense'
       );
       const spentDict = await getSpentByCategory(month, year);
-      const categoryNamesSet = new Set(expenseCategories.map((c) => c.name));
+      const spentByLower = new Map<string, number>();
+      for (const [k, v] of Object.entries(spentDict)) {
+        const norm = normalizeCategoryName(k, 'expense');
+        const lower = norm.toLowerCase();
+        spentByLower.set(lower, Math.round(((spentByLower.get(lower) || 0) + v) * 100) / 100);
+      }
+      const categoryNamesLowerSet = new Set(expenseCategories.map((c) => c.name.toLowerCase()));
 
       const spendingData: CategorySpending[] = expenseCategories.map((cat) => ({
         id: cat.id,
         category: cat.name,
         icon: cat.icon,
         limit: cat.limit,
-        spent: spentDict[cat.name] || 0,
+        spent: spentByLower.get(cat.name.toLowerCase()) || 0,
         bucketType: cat.bucketType,
       }));
 
       // Include any spending logged under custom/removed expense categories
       for (const [catName, spentAmount] of Object.entries(spentDict)) {
         const normalized = normalizeCategoryName(catName, 'expense');
-        if (!categoryNamesSet.has(normalized) && spentAmount > 0) {
+        const lower = normalized.toLowerCase();
+        if (!categoryNamesLowerSet.has(lower) && spentAmount > 0) {
           spendingData.push({
             category: normalized,
             icon: getCategoryIcon(normalized),
             limit: 0,
-            spent: spentAmount,
+            spent: spentByLower.get(lower) || spentAmount,
             bucketType: 'wants',
           });
-          categoryNamesSet.add(normalized);
+          categoryNamesLowerSet.add(lower);
         }
       }
 
@@ -169,5 +188,5 @@ export function useCategorySpending(month: number, year: number) {
     },
   });
 
-  return { spending: data || [], isLoading, refetch };
+  return { spending: data || [], isLoading, isError, error, refetch };
 }

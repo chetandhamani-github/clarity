@@ -14,7 +14,12 @@ import { clearCachedExportFiles } from '@/services/export/export-service';
 import { resetBillReminderCheckCooldown } from '@/services/notifications/alert-engine';
 import { BillAlertEngine } from '@/services/notifications/bill-alert-engine';
 import { clearAllReceiptImages } from '@/services/storage/receipt-storage';
-import { useAppStore } from '@/store/use-app-store';
+import * as SecureStore from 'expo-secure-store';
+import {
+  APP_PREFS_MIGRATED_MMKV_KEY,
+  useAppStore,
+  zustandStorage,
+} from '@/store/use-app-store';
 import { useCopilotStore } from '@/store/use-copilot-store';
 import { useNotificationStore } from '@/store/useNotificationStore';
 import { useSmsStore } from '@/store/useSmsStore';
@@ -163,6 +168,7 @@ describe('resetEntireAppData', () => {
     expect(copilotMessages[0].text).toContain('Conversation reset');
 
     // Verify AppStore resets financial/prompt flags while preserving security/cloud lock
+    expect(mmkv.getString(APP_PREFS_MIGRATED_MMKV_KEY)).toBe('1');
     expect(useAppStore.getState().isPostResetLocked).toBe(true);
     expect(useAppStore.getState().hasSeenNotificationPrompt).toBe(false);
     expect(useAppStore.getState().hasSeenDrivePrompt).toBe(false);
@@ -187,5 +193,42 @@ describe('resetEntireAppData', () => {
   it('deduplicates concurrent reset calls into a single execution', async () => {
     await Promise.all([resetEntireAppData(), resetEntireAppData()]);
     expect(clearDatabase).toHaveBeenCalledTimes(1);
+  });
+
+  it('migrates legacy app-storage from SecureStore to MMKV once without resurrecting after reset', async () => {
+    const legacyPayload = JSON.stringify({ state: { currency: 'USD', hasOnboarded: true }, version: 0 });
+    const getItemSpy = jest
+      .spyOn(SecureStore, 'getItemAsync')
+      .mockResolvedValue(legacyPayload);
+
+    const firstRead = await zustandStorage.getItem('app-storage');
+    expect(firstRead).toBe(legacyPayload);
+    expect(mmkv.getString(APP_PREFS_MIGRATED_MMKV_KEY)).toBe('1');
+
+    await resetEntireAppData();
+    getItemSpy.mockClear();
+
+    const afterResetRead = await zustandStorage.getItem('app-storage');
+    expect(afterResetRead).toBeTruthy();
+    expect(JSON.parse(afterResetRead as string).state).toMatchObject({
+      currency: 'INR',
+      hasOnboarded: false,
+    });
+    expect(getItemSpy).not.toHaveBeenCalled();
+
+    // Even if the MMKV prefs blob is deleted later, the migration sentinel prevents SecureStore resurrection
+    mmkv.remove('clarity_app_storage_v1');
+    const afterDeleteRead = await zustandStorage.getItem('app-storage');
+    expect(afterDeleteRead).toBeNull();
+    expect(getItemSpy).not.toHaveBeenCalled();
+
+    // Non-app-storage keys consistently route to SecureStore on both write and read
+    const setItemSpy = jest.spyOn(SecureStore, 'setItemAsync').mockResolvedValue(undefined);
+    await zustandStorage.setItem('other-store', '{"secret":true}');
+    expect(setItemSpy).toHaveBeenCalledWith('other-store', '{"secret":true}');
+    expect(mmkv.getString('other-store')).toBeUndefined();
+
+    setItemSpy.mockRestore();
+    getItemSpy.mockRestore();
   });
 });

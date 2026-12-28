@@ -774,6 +774,10 @@ public class AiServiceImpl implements AiService {
         return geminiApiKey != null && !geminiApiKey.trim().isEmpty();
     }
 
+    private static final HttpClient SHARED_HTTP_CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(10))
+            .build();
+
     private String callGemini(String prompt, String imageBase64, String mimeType) {
         if (!hasGeminiKey()) {
             return null;
@@ -788,15 +792,11 @@ public class AiServiceImpl implements AiService {
             }
         }
 
-        HttpClient client = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(15))
-                .build();
-
         for (String activeModel : modelsToTry) {
             try {
                 String url = "https://generativelanguage.googleapis.com/v1beta/models/"
                         + activeModel
-                        + ":generateContent?key=" + geminiApiKey.trim();
+                        + ":generateContent";
 
                 Map<String, Object> requestBody = new HashMap<>();
                 List<Map<String, Object>> contents = new ArrayList<>();
@@ -809,8 +809,9 @@ public class AiServiceImpl implements AiService {
 
                 if (imageBase64 != null && !imageBase64.isEmpty()) {
                     String cleanBase64 = imageBase64;
-                    if (cleanBase64.contains(",")) {
-                        cleanBase64 = cleanBase64.split(",")[1];
+                    int commaIdx = cleanBase64.indexOf(',');
+                    if (commaIdx >= 0) {
+                        cleanBase64 = cleanBase64.substring(commaIdx + 1);
                     }
                     cleanBase64 = cleanBase64.replaceAll("\\s+", "");
 
@@ -837,11 +838,11 @@ public class AiServiceImpl implements AiService {
                         .uri(URI.create(url))
                         .header("Content-Type", "application/json")
                         .header("x-goog-api-key", geminiApiKey.trim())
-                        .timeout(Duration.ofSeconds(45))
+                        .timeout(Duration.ofSeconds(20))
                         .POST(HttpRequest.BodyPublishers.ofString(jsonPayload))
                         .build();
 
-                HttpResponse<String> response = client.send(httpRequest, HttpResponse.BodyHandlers.ofString());
+                HttpResponse<String> response = SHARED_HTTP_CLIENT.send(httpRequest, HttpResponse.BodyHandlers.ofString());
 
                 if (response.statusCode() == 200) {
                     JsonNode root = objectMapper.readTree(response.body());
@@ -886,8 +887,8 @@ public class AiServiceImpl implements AiService {
                         Thread.currentThread().interrupt();
                     }
                 } else {
-                    log.error("[AiService] Gemini model '{}' returned HTTP {}: {}",
-                            activeModel, response.statusCode(), response.body());
+                    log.error("[AiService] Gemini model '{}' returned HTTP {}",
+                            activeModel, response.statusCode());
                 }
             } catch (Exception e) {
                 log.error("[AiService] Failed to invoke Gemini model '{}': {}", activeModel, e.getMessage());

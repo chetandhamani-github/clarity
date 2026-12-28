@@ -175,7 +175,7 @@ export function ReminderCard({
 
         {item.amount !== undefined && item.amount > 0 ? (
           <Text style={[styles.amount, { color: colors.onSurface }]}>
-            {formatCurrencyPrivacy(item.amount, hideBalances)}
+            {formatCurrencyPrivacy(item.amount, false, hideBalances)}
           </Text>
         ) : null}
       </View>
@@ -283,7 +283,7 @@ export function CompletedReminderCard({ reminder, onDelete }: CompletedReminderC
         </View>
         {reminder.amount !== undefined && reminder.amount > 0 ? (
           <Text style={[styles.amount, { color: colors.onSurfaceVariant }]}>
-            {formatCurrencyPrivacy(reminder.amount, hideBalances)}
+            {formatCurrencyPrivacy(reminder.amount, false, hideBalances)}
           </Text>
         ) : null}
         <TouchableOpacity

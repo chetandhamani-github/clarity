@@ -31,8 +31,8 @@ export function SplitwiseWidget() {
   }, [handleRefresh]);
 
   const summary = useMemo(() => {
-    return BalanceCalculator.calculateOverallSummary(people, debts, settlements);
-  }, [people, debts, settlements]);
+    return BalanceCalculator.calculateOverallSummary(people, debts, settlements, expenses);
+  }, [people, debts, settlements, expenses]);
 
   const peopleBalances = useMemo(() => {
     return BalanceCalculator.calculatePeopleBalances(people, debts, settlements, expenses);
@@ -125,8 +125,8 @@ export function SplitwiseWidget() {
                 ]}
               >
                 {netBalance === 0
-                  ? 'All Settled Up (₹0)'
-                  : `${isOwed ? '+' : '-'}${formatCurrencyPrivacy(Math.abs(netBalance), hideBalances)}`}
+                  ? `All Settled Up (${formatCurrencyPrivacy(0, false, hideBalances)})`
+                  : `${isOwed ? '+' : '-'}${formatCurrencyPrivacy(Math.abs(netBalance), false, hideBalances)}`}
               </Text>
             </View>
           </View>
@@ -179,7 +179,7 @@ export function SplitwiseWidget() {
                 </View>
 
                 <Text style={[styles.metricAmount, styles.textOwed]} numberOfLines={1} adjustsFontSizeToFit>
-                  +{formatCurrencyPrivacy(summary.remainingReceivable, hideBalances)}
+                  +{formatCurrencyPrivacy(summary.remainingReceivable, false, hideBalances)}
                 </Text>
 
                 <Text style={[styles.metricSubtext, { color: colors.onSurfaceVariant }]}>
@@ -199,7 +199,7 @@ export function SplitwiseWidget() {
                 </View>
 
                 <Text style={[styles.metricAmount, styles.textOwe]} numberOfLines={1} adjustsFontSizeToFit>
-                  -{formatCurrencyPrivacy(summary.remainingPayable, hideBalances)}
+                  -{formatCurrencyPrivacy(summary.remainingPayable, false, hideBalances)}
                 </Text>
 
                 <Text style={[styles.metricSubtext, { color: colors.onSurfaceVariant }]}>

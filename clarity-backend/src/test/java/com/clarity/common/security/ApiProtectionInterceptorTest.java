@@ -205,5 +205,22 @@ class ApiProtectionInterceptorTest {
                 .extracting(e -> ((ApiException) e).getStatus())
                 .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
     }
+
+    @Test
+    @DisplayName("Admin login endpoint rate-limits brute force attempts at 10 per minute per IP")
+    void shouldRateLimitAdminLoginAttemptsByIp() {
+        for (int i = 0; i < 10; i++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/v1/admin/auth/login");
+            req.setRemoteAddr("198.51.100.99");
+            assertThat(interceptor.preHandle(req, new MockHttpServletResponse(), new Object())).isTrue();
+        }
+
+        MockHttpServletRequest blockedReq = new MockHttpServletRequest("POST", "/api/v1/admin/auth/login");
+        blockedReq.setRemoteAddr("198.51.100.99");
+        assertThatThrownBy(() -> interceptor.preHandle(blockedReq, new MockHttpServletResponse(), new Object()))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).getStatus())
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+    }
 }
 

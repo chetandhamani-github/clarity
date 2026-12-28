@@ -25,11 +25,18 @@ import { useNetworkStore } from '@/store/use-network-store';
 import { radius, ThemeColors, typography, useTheme } from '@/theme';
 import type { Account, RecurringFrequency, TransactionType } from '@/types';
 import {
+  classifyTransferKind,
   computeTransferImpact,
   getAccountTypeShortLabel,
+  isLentAccountType,
   isLiabilityAccountType,
   pickDefaultAccountId,
+  pickDefaultBorrowAccountId,
+  pickDefaultCashAccountId,
+  pickDefaultDebtPaymentTargetId,
+  pickDefaultLentAccountId,
   pickDefaultSourceAccountId,
+  type TransferKind,
 } from '@/utils/account-metrics';
 import {
   formatCurrency,
@@ -62,6 +69,110 @@ import { KeyboardAwareScrollView } from 'react-native-keyboard-aware-scroll-view
 
 const DEFAULT_EXPENSE_CATEGORY = 'Groceries';
 const DEFAULT_INCOME_CATEGORY = 'Salary';
+
+const BORROW_INTENT_REGEX = /\b(borrow(?:ed)?|loan|debt|udha+r|credit line|disburs\w*|cash advance)\b/i;
+const TRUE_INCOME_EXCLUSION_REGEX =
+  /\b(salary|bonus|dividend|interest|refund|reimburs\w*|cashback|payroll|stipend)\b/i;
+const LEND_INTENT_REGEX = /\b(lend|lent|udha+r|loan to|gave to)\b/i;
+const LENT_RETURN_REGEX = /\b(paid back|got back|repaid me|returned|recovery)\b/i;
+
+type TransferFlowPreset = 'standard' | 'debt_inflow' | 'debt_payment' | 'lend' | 'lent_return';
+
+interface TransferUiMeta {
+  fromLabel: string;
+  fromHint: string;
+  toLabel: string;
+  toHint: string;
+  previewTitle: string;
+  previewIcon: keyof typeof MaterialIcons.glyphMap;
+  modeBanner: string | null;
+  labelPlaceholder: string;
+}
+
+function getTransferUiMeta(
+  kind: TransferKind | null,
+  fromAccount?: Account,
+  toAccount?: Account
+): TransferUiMeta {
+  switch (kind) {
+    case 'debt_inflow':
+      return {
+        fromLabel: 'Borrow / Draw From',
+        fromHint: 'Increases debt balance',
+        toLabel: 'Deposit Into',
+        toHint: 'Cash received in',
+        previewTitle: 'Borrowing / Loan Disbursement Preview',
+        previewIcon: 'south-west',
+        modeBanner: "Won't count as income — adds cash & increases debt balance.",
+        labelPlaceholder: 'e.g. Loan from Rahul, Personal Loan',
+      };
+    case 'debt_payment':
+      return {
+        fromLabel: 'Pay From Account',
+        fromHint: 'Money deducted from',
+        toLabel: 'Debt / Card Account',
+        toHint: 'Reduces debt balance',
+        previewTitle: 'Debt Paydown Preview',
+        previewIcon: 'verified',
+        modeBanner: "Won't count as expense — deducts cash & reduces debt balance.",
+        labelPlaceholder: `e.g. ${toAccount?.name || 'Loan'} EMI / Repayment`,
+      };
+    case 'debt_refinance':
+      return {
+        fromLabel: 'Source Debt / Card',
+        fromHint: 'Increases debt balance',
+        toLabel: 'Target Debt / Card',
+        toHint: 'Reduces debt balance',
+        previewTitle: 'Debt Refinance / Balance Transfer',
+        previewIcon: 'sync-alt',
+        modeBanner: 'Moves debt between liability accounts — cash unchanged.',
+        labelPlaceholder: `e.g. Balance transfer to ${toAccount?.name || 'card'}`,
+      };
+    case 'lend':
+      return {
+        fromLabel: 'Pay From Account',
+        fromHint: 'Money deducted from',
+        toLabel: 'Lent Account',
+        toHint: 'Increases amount owed to you',
+        previewTitle: 'Lending Preview',
+        previewIcon: 'north-east',
+        modeBanner: "Won't count as expense — tracks money owed to you.",
+        labelPlaceholder: 'e.g. Lent to Priya',
+      };
+    case 'lent_return':
+      return {
+        fromLabel: 'Lent Account',
+        fromHint: 'Clears money owed to you',
+        toLabel: 'Deposit Into',
+        toHint: 'Cash received in',
+        previewTitle: 'Repayment Received Preview',
+        previewIcon: 'call-received',
+        modeBanner: "Won't count as income — adds cash & clears receivable.",
+        labelPlaceholder: 'e.g. Priya paid back',
+      };
+    default:
+      return {
+        fromLabel: 'From Account',
+        fromHint:
+          fromAccount && isLiabilityAccountType(fromAccount.type)
+            ? 'Increases debt balance'
+            : fromAccount && isLentAccountType(fromAccount.type)
+            ? 'Clears money owed to you'
+            : 'Money deducted from',
+        toLabel: 'To Account',
+        toHint:
+          toAccount && isLiabilityAccountType(toAccount.type)
+            ? 'Reduces debt balance'
+            : toAccount && isLentAccountType(toAccount.type)
+            ? 'Increases amount owed to you'
+            : 'Recipient / Loan / Card',
+        previewTitle: 'Balance Impact Preview',
+        previewIcon: 'compare-arrows',
+        modeBanner: null,
+        labelPlaceholder: 'e.g. Monthly Transfer, Card Payment',
+      };
+  }
+}
 
 export default function AddTransactionScreen() {
   const { colors } = useTheme();
@@ -98,6 +209,7 @@ export default function AddTransactionScreen() {
 
   const isPending = isCreating || isUpdating || isDeleting || isCreatingRecurring;
   const paramsInitializedSignatureRef = React.useRef<string | null>(null);
+  const autoDestInitializedRef = React.useRef(false);
 
   const [type, setType] = useState<TransactionType>(params.type || 'expense');
   const [amountStr, setAmountStr] = useState(params.amount || '');
@@ -297,6 +409,32 @@ export default function AddTransactionScreen() {
     }
   }, [accounts, accountId, isEditing, params.accountId, params.type, params.toAccountId, toAccountId]);
 
+  // Auto-fill deposit account when deep-linked into a borrow/lent-return transfer with only accountId
+  React.useEffect(() => {
+    if (
+      isEditing ||
+      autoDestInitializedRef.current ||
+      accounts.length === 0 ||
+      params.type !== 'transfer' ||
+      !params.accountId ||
+      params.toAccountId ||
+      toAccountId
+    ) {
+      return;
+    }
+    const sourceAcc = accounts.find((a) => a.id === params.accountId);
+    if (
+      sourceAcc &&
+      (isLiabilityAccountType(sourceAcc.type) || isLentAccountType(sourceAcc.type))
+    ) {
+      const suggestedDest = pickDefaultCashAccountId(accounts, null, sourceAcc.id);
+      if (suggestedDest) {
+        autoDestInitializedRef.current = true;
+        setToAccountId(suggestedDest);
+      }
+    }
+  }, [accounts, isEditing, params.type, params.accountId, params.toAccountId, toAccountId]);
+
   // Sync params once per unique navigation payload when pre-filled from voice, debt payoff, or recurring
   React.useEffect(() => {
     if (isEditing) return;
@@ -367,13 +505,18 @@ export default function AddTransactionScreen() {
       const currentAcc = accounts.find((a) => a.id === accountId);
       if (
         currentAcc &&
-        isLiabilityAccountType(currentAcc.type) &&
-        (!toAccountId || toAccountId === currentAcc.id)
+        (isLiabilityAccountType(currentAcc.type) || isLentAccountType(currentAcc.type))
       ) {
-        setToAccountId(currentAcc.id);
-        const suggestedSource = pickDefaultSourceAccountId(accounts, currentAcc.id);
-        if (suggestedSource) {
-          setAccountId(suggestedSource);
+        const cashCounterpart = pickDefaultCashAccountId(accounts, toAccountId, currentAcc.id);
+        if (type === 'income') {
+          if (!toAccountId || toAccountId === currentAcc.id) {
+            setToAccountId(cashCounterpart);
+          }
+        } else if (!toAccountId || toAccountId === currentAcc.id) {
+          setToAccountId(currentAcc.id);
+          if (cashCounterpart) {
+            setAccountId(cashCounterpart);
+          }
         }
       } else if (toAccountId && toAccountId === accountId) {
         setToAccountId(null);
@@ -387,16 +530,96 @@ export default function AddTransactionScreen() {
   };
 
   const handleSwitchToLoanPayment = (targetAccount: Account) => {
-    const currentAcc = accounts.find((a) => a.id === accountId);
-    const nextSourceId =
-      currentAcc && !isLiabilityAccountType(currentAcc.type) && currentAcc.id !== targetAccount.id
-        ? currentAcc.id
-        : pickDefaultSourceAccountId(accounts, targetAccount.id);
+    const nextSourceId = pickDefaultCashAccountId(accounts, accountId, targetAccount.id);
     if (nextSourceId) {
       setAccountId(nextSourceId);
     }
     setToAccountId(targetAccount.id);
     setType('transfer');
+  };
+
+  const handleSwitchToBorrowTransfer = (sourceAccount: Account) => {
+    const nextDestId = pickDefaultCashAccountId(accounts, accountId, sourceAccount.id);
+    setAccountId(sourceAccount.id);
+    setToAccountId(nextDestId);
+    setType('transfer');
+  };
+
+  const handleSwitchToLendTransfer = (targetAccount: Account) => {
+    const nextSourceId = pickDefaultCashAccountId(accounts, accountId, targetAccount.id);
+    if (nextSourceId) {
+      setAccountId(nextSourceId);
+    }
+    setToAccountId(targetAccount.id);
+    setType('transfer');
+  };
+
+  const handleSwitchToLentReturnTransfer = (sourceAccount: Account) => {
+    const nextDestId = pickDefaultCashAccountId(accounts, accountId, sourceAccount.id);
+    setAccountId(sourceAccount.id);
+    setToAccountId(nextDestId);
+    setType('transfer');
+  };
+
+  const handleApplyTransferFlow = (flow: TransferFlowPreset) => {
+    const currentFrom = accounts.find((a) => a.id === accountId);
+    const currentTo = accounts.find((a) => a.id === toAccountId);
+    const preferredCashId =
+      (currentFrom &&
+        !isLiabilityAccountType(currentFrom.type) &&
+        !isLentAccountType(currentFrom.type) &&
+        currentFrom.id) ||
+      (currentTo &&
+        !isLiabilityAccountType(currentTo.type) &&
+        !isLentAccountType(currentTo.type) &&
+        currentTo.id) ||
+      null;
+
+    if (flow === 'debt_inflow') {
+      const borrowSourceId =
+        (currentFrom && isLiabilityAccountType(currentFrom.type) ? currentFrom.id : null) ||
+        (currentTo && isLiabilityAccountType(currentTo.type) ? currentTo.id : null) ||
+        pickDefaultBorrowAccountId(accounts);
+      if (!borrowSourceId) return;
+      setAccountId(borrowSourceId);
+      setToAccountId(pickDefaultCashAccountId(accounts, preferredCashId, borrowSourceId));
+      return;
+    }
+
+    if (flow === 'debt_payment') {
+      const preferredLiabilityId =
+        (currentTo && isLiabilityAccountType(currentTo.type) ? currentTo.id : null) ||
+        (currentFrom && isLiabilityAccountType(currentFrom.type) ? currentFrom.id : null);
+      const liabilityId = pickDefaultDebtPaymentTargetId(accounts, preferredLiabilityId);
+      if (!liabilityId) return;
+      setToAccountId(liabilityId);
+      setAccountId(pickDefaultCashAccountId(accounts, preferredCashId, liabilityId));
+      return;
+    }
+
+    if (flow === 'lend') {
+      const lentId = pickDefaultLentAccountId(accounts, false);
+      if (!lentId) return;
+      setToAccountId(lentId);
+      setAccountId(pickDefaultCashAccountId(accounts, preferredCashId, lentId));
+      return;
+    }
+
+    if (flow === 'lent_return') {
+      const lentId = pickDefaultLentAccountId(accounts, true);
+      if (!lentId) return;
+      setAccountId(lentId);
+      setToAccountId(pickDefaultCashAccountId(accounts, preferredCashId, lentId));
+      return;
+    }
+
+    const fromId = pickDefaultCashAccountId(accounts, preferredCashId);
+    const otherStandard = accounts.find(
+      (a) =>
+        a.id !== fromId && !isLiabilityAccountType(a.type) && !isLentAccountType(a.type)
+    );
+    setAccountId(fromId);
+    setToAccountId(otherStandard ? otherStandard.id : null);
   };
 
   const handleSwapTransferAccounts = () => {
@@ -635,19 +858,31 @@ export default function AddTransactionScreen() {
               showToast('Please select an account', 'error');
               return;
             }
+            if (type === 'transfer' && !toAccountId) {
+              showToast('Please select a destination account', 'error');
+              return;
+            }
+            if (type === 'transfer' && accountId === toAccountId) {
+              showToast('Source and destination accounts must be different', 'error');
+              return;
+            }
 
-            const splitsToSave = isSplitMode
-              ? splitItems
-                  .filter((s) => parseFloat(s.amount) > 0)
-                  .map((s) => ({ category: s.category, amount: parseFloat(s.amount) }))
-              : undefined;
+            const splitsToSave =
+              type === 'expense' && isSplitMode
+                ? splitItems
+                    .filter((s) => parseFloat(s.amount) > 0)
+                    .map((s) => ({ category: s.category, amount: parseFloat(s.amount) }))
+                : undefined;
 
             const duplicateData = {
               accountId,
               toAccountId: type === 'transfer' ? toAccountId || undefined : undefined,
               amount,
               type,
-              merchant: merchant.trim(),
+              merchant:
+                type === 'transfer'
+                  ? merchant.trim() || 'Transfer'
+                  : merchant.trim() || category,
               category: type === 'transfer' ? 'Transfer' : category,
               date: new Date().toISOString(),
               createdAt: new Date().toISOString(),
@@ -800,6 +1035,48 @@ export default function AddTransactionScreen() {
     () => accounts.filter((a) => isLiabilityAccountType(a.type)),
     [accounts]
   );
+  const borrowSourceAccounts = useMemo(() => {
+    const dedicated = accounts.filter((a) => a.type === 'borrowed' || a.type === 'loan');
+    return dedicated.length > 0 ? dedicated : liabilityAccounts;
+  }, [accounts, liabilityAccounts]);
+  const lentAccounts = useMemo(
+    () => accounts.filter((a) => isLentAccountType(a.type)),
+    [accounts]
+  );
+  const transferFlowOptions = useMemo(() => {
+    const options: {
+      id: TransferFlowPreset;
+      label: string;
+      icon: keyof typeof MaterialIcons.glyphMap;
+    }[] = [{ id: 'standard', label: 'Accounts', icon: 'swap-horiz' }];
+    if (liabilityAccounts.length > 0) {
+      options.push({ id: 'debt_inflow', label: 'Borrow', icon: 'south-west' });
+      options.push({ id: 'debt_payment', label: 'Repay', icon: 'payments' });
+    }
+    if (lentAccounts.length > 0) {
+      options.push({ id: 'lend', label: 'Lend', icon: 'north-east' });
+      options.push({ id: 'lent_return', label: 'Got Back', icon: 'call-received' });
+    }
+    return options;
+  }, [liabilityAccounts.length, lentAccounts.length]);
+
+  const activeTransferKind: TransferKind | null = useMemo(() => {
+    if (type !== 'transfer') return null;
+    if (selectedAccount && selectedToAccount && selectedAccount.id !== selectedToAccount.id) {
+      return classifyTransferKind(selectedAccount, selectedToAccount);
+    }
+    if (selectedAccount && isLiabilityAccountType(selectedAccount.type)) return 'debt_inflow';
+    if (selectedAccount && isLentAccountType(selectedAccount.type)) return 'lent_return';
+    if (selectedToAccount && isLiabilityAccountType(selectedToAccount.type)) return 'debt_payment';
+    if (selectedToAccount && isLentAccountType(selectedToAccount.type)) return 'lend';
+    return 'standard';
+  }, [type, selectedAccount, selectedToAccount]);
+
+  const transferUiMeta = useMemo(
+    () => getTransferUiMeta(activeTransferKind, selectedAccount, selectedToAccount),
+    [activeTransferKind, selectedAccount, selectedToAccount]
+  );
+
   const parsedAmount = parseFloat(amountStr) || 0;
   const transferPreview = useMemo(() => {
     if (
@@ -814,26 +1091,70 @@ export default function AddTransactionScreen() {
     return computeTransferImpact(selectedAccount, selectedToAccount, parsedAmount);
   }, [type, selectedAccount, selectedToAccount, parsedAmount]);
 
+  const descriptiveText = `${merchant} ${note}`;
+
   const isSelectedExpenseLoanOrBorrowed =
     type === 'expense' &&
     Boolean(
       selectedAccount && (selectedAccount.type === 'loan' || selectedAccount.type === 'borrowed')
     );
 
+  const isSelectedExpenseLent =
+    type === 'expense' && Boolean(selectedAccount && isLentAccountType(selectedAccount.type));
+
+  const looksLikeLending =
+    type === 'expense' &&
+    lentAccounts.length > 0 &&
+    !isSelectedExpenseLoanOrBorrowed &&
+    !isSelectedExpenseLent &&
+    LEND_INTENT_REGEX.test(descriptiveText);
+
   const looksLikeDebtPayment =
     type === 'expense' &&
     liabilityAccounts.length > 0 &&
     !isSelectedExpenseLoanOrBorrowed &&
+    !isSelectedExpenseLent &&
+    !looksLikeLending &&
     (isRecurring ||
       /\b(loan|emi|debt|mortgage|repay|credit|card|installment)\b/i.test(
         `${merchant} ${category} ${note}`
       ));
+
+  const isSelectedIncomeLoanOrBorrowed =
+    type === 'income' &&
+    Boolean(
+      selectedAccount && (selectedAccount.type === 'loan' || selectedAccount.type === 'borrowed')
+    );
+
+  const isSelectedIncomeLent =
+    type === 'income' && Boolean(selectedAccount && isLentAccountType(selectedAccount.type));
+
+  const looksLikeBorrowingIncome =
+    type === 'income' &&
+    borrowSourceAccounts.length > 0 &&
+    !isSelectedIncomeLoanOrBorrowed &&
+    !isSelectedIncomeLent &&
+    BORROW_INTENT_REGEX.test(descriptiveText) &&
+    !TRUE_INCOME_EXCLUSION_REGEX.test(descriptiveText);
+
+  const looksLikeLentReturnIncome =
+    type === 'income' &&
+    lentAccounts.length > 0 &&
+    !isSelectedIncomeLoanOrBorrowed &&
+    !isSelectedIncomeLent &&
+    !looksLikeBorrowingIncome &&
+    LENT_RETURN_REGEX.test(descriptiveText);
 
   const formatAccountBalanceLabel = (acc: Account): string => {
     if (isLiabilityAccountType(acc.type)) {
       if (acc.balance < 0) return `${formatCurrency(Math.abs(acc.balance))} owed`;
       if (acc.balance === 0) return `${formatCurrency(0)} settled`;
       return `${formatCurrency(acc.balance)} credit`;
+    }
+    if (isLentAccountType(acc.type)) {
+      if (acc.balance > 0) return `${formatCurrency(acc.balance)} owed to you`;
+      if (acc.balance === 0) return `${formatCurrency(0)} settled`;
+      return `${formatCurrency(Math.abs(acc.balance))} excess`;
     }
     return formatCurrency(acc.balance);
   };
@@ -1029,12 +1350,63 @@ export default function AddTransactionScreen() {
           <View style={styles.formGroup}>
             {type === 'transfer' ? (
               <>
+                {!isLoadingAccounts && accounts.length >= 2 && transferFlowOptions.length > 1 && (
+                  <View style={styles.transferFlowSection}>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={styles.transferFlowRow}
+                    >
+                      {transferFlowOptions.map((option) => {
+                        const isActive =
+                          activeTransferKind === option.id ||
+                          (option.id === 'debt_payment' &&
+                            activeTransferKind === 'debt_refinance');
+                        return (
+                          <TouchableOpacity
+                            key={option.id}
+                            style={[
+                              styles.transferFlowChip,
+                              isActive && styles.transferFlowChipActive,
+                            ]}
+                            onPress={() => handleApplyTransferFlow(option.id)}
+                            activeOpacity={0.75}
+                          >
+                            <MaterialIcons
+                              name={option.icon}
+                              size={14}
+                              color={isActive ? colors.onPrimary : colors.onSurfaceVariant}
+                            />
+                            <Text
+                              style={[
+                                styles.transferFlowChipText,
+                                isActive && styles.transferFlowChipTextActive,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {option.label}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </ScrollView>
+                    {transferUiMeta.modeBanner && (
+                      <View style={styles.transferModeBanner}>
+                        <MaterialIcons name="info-outline" size={14} color={colors.primary} />
+                        <Text style={styles.transferModeBannerText}>
+                          {transferUiMeta.modeBanner}
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                )}
+
                 <View style={styles.transferRouteCard}>
-                  {/* From Account (Deduct from) */}
+                  {/* From Account */}
                   <View style={styles.inputContainer}>
                     <View style={styles.transferLabelRow}>
-                      <Text style={styles.inputLabel}>From Account</Text>
-                      <Text style={styles.transferRoleHint}>Money deducted from</Text>
+                      <Text style={styles.inputLabel}>{transferUiMeta.fromLabel}</Text>
+                      <Text style={styles.transferRoleHint}>{transferUiMeta.fromHint}</Text>
                     </View>
 
                     {isLoadingAccounts ? (
@@ -1074,10 +1446,17 @@ export default function AddTransactionScreen() {
                               ? `${selectedAccount.name}${
                                   selectedAccount.lastFour ? ` (...${selectedAccount.lastFour})` : ''
                                 }`
-                              : 'Select paying account'}
+                              : 'Select source account'}
                           </Text>
                           {selectedAccount && (
-                            <Text style={styles.accountSelectBalance} numberOfLines={1}>
+                            <Text
+                              style={[
+                                styles.accountSelectBalance,
+                                isLiabilityAccountType(selectedAccount.type) &&
+                                  selectedAccount.balance < 0 && { color: colors.error },
+                              ]}
+                              numberOfLines={1}
+                            >
                               {formatAccountBalanceLabel(selectedAccount)}
                             </Text>
                           )}
@@ -1114,15 +1493,11 @@ export default function AddTransactionScreen() {
                     <View style={styles.transferRouteDivider} />
                   </View>
 
-                  {/* To Account (Recipient / Loan / Card) */}
+                  {/* To Account */}
                   <View style={styles.inputContainer}>
                     <View style={styles.transferLabelRow}>
-                      <Text style={styles.inputLabel}>To Account</Text>
-                      <Text style={styles.transferRoleHint}>
-                        {selectedToAccount && isLiabilityAccountType(selectedToAccount.type)
-                          ? 'Reduces debt balance'
-                          : 'Recipient / Loan / Card'}
-                      </Text>
+                      <Text style={styles.inputLabel}>{transferUiMeta.toLabel}</Text>
+                      <Text style={styles.transferRoleHint}>{transferUiMeta.toHint}</Text>
                     </View>
 
                     {isLoadingAccounts ? (
@@ -1164,7 +1539,7 @@ export default function AddTransactionScreen() {
                                     ? ` (...${selectedToAccount.lastFour})`
                                     : ''
                                 }`
-                              : 'Select recipient / loan account'}
+                              : 'Select destination account'}
                           </Text>
                           {selectedToAccount && (
                             <Text
@@ -1194,14 +1569,12 @@ export default function AddTransactionScreen() {
                     <View style={styles.impactPreviewCard}>
                       <View style={styles.impactPreviewHeader}>
                         <MaterialIcons
-                          name={transferPreview.isToLiability ? 'verified' : 'compare-arrows'}
+                          name={transferUiMeta.previewIcon}
                           size={15}
                           color={colors.primary}
                         />
                         <Text style={styles.impactPreviewTitle}>
-                          {transferPreview.isToLiability
-                            ? 'Debt Paydown Preview'
-                            : 'Balance Impact Preview'}
+                          {transferUiMeta.previewTitle}
                         </Text>
                       </View>
 
@@ -1210,12 +1583,60 @@ export default function AddTransactionScreen() {
                           {selectedAccount.name}
                         </Text>
                         <View style={styles.impactValuesCol}>
-                          <Text style={styles.impactTransitionText} numberOfLines={1}>
-                            {`${formatCurrency(transferPreview.fromBefore)} → ${formatCurrency(transferPreview.fromAfter)}`}
-                          </Text>
-                          <Text style={[styles.impactDeltaBadge, { color: colors.error }]}>
-                            {`-${formatCurrency(parsedAmount)}`}
-                          </Text>
+                          {transferPreview.isFromLiability ? (
+                            <>
+                              <Text style={styles.impactTransitionText} numberOfLines={1}>
+                                {`${
+                                  transferPreview.fromDebtBefore > 0
+                                    ? `${formatCurrency(transferPreview.fromDebtBefore)} owed`
+                                    : transferPreview.fromBefore === 0
+                                    ? 'Settled'
+                                    : `+${formatCurrency(transferPreview.fromBefore)}`
+                                } → ${
+                                  transferPreview.fromDebtAfter > 0
+                                    ? `${formatCurrency(transferPreview.fromDebtAfter)} owed`
+                                    : transferPreview.fromAfter === 0
+                                    ? 'Settled'
+                                    : `+${formatCurrency(transferPreview.fromAfter)}`
+                                }`}
+                              </Text>
+                              <Text style={[styles.impactDeltaBadge, { color: colors.error }]}>
+                                {transferPreview.fromDebtIncreased > 0
+                                  ? `Debt +${formatCurrency(transferPreview.fromDebtIncreased)}`
+                                  : `-${formatCurrency(parsedAmount)}`}
+                              </Text>
+                            </>
+                          ) : transferPreview.isFromLent ? (
+                            <>
+                              <Text style={styles.impactTransitionText} numberOfLines={1}>
+                                {`${
+                                  transferPreview.fromReceivableBefore > 0
+                                    ? formatCurrency(transferPreview.fromReceivableBefore)
+                                    : formatCurrency(transferPreview.fromBefore)
+                                } → ${
+                                  transferPreview.fromReceivableAfter > 0
+                                    ? formatCurrency(transferPreview.fromReceivableAfter)
+                                    : transferPreview.fromAfter === 0
+                                    ? 'Settled'
+                                    : formatCurrency(transferPreview.fromAfter)
+                                }`}
+                              </Text>
+                              <Text style={[styles.impactDeltaBadge, styles.incomeColor]}>
+                                {transferPreview.fromReceivableReduced > 0
+                                  ? `Owed -${formatCurrency(transferPreview.fromReceivableReduced)}`
+                                  : `-${formatCurrency(parsedAmount)}`}
+                              </Text>
+                            </>
+                          ) : (
+                            <>
+                              <Text style={styles.impactTransitionText} numberOfLines={1}>
+                                {`${formatCurrency(transferPreview.fromBefore)} → ${formatCurrency(transferPreview.fromAfter)}`}
+                              </Text>
+                              <Text style={[styles.impactDeltaBadge, { color: colors.error }]}>
+                                {`-${formatCurrency(parsedAmount)}`}
+                              </Text>
+                            </>
+                          )}
                         </View>
                       </View>
 
@@ -1245,6 +1666,17 @@ export default function AddTransactionScreen() {
                                   : `+${formatCurrency(parsedAmount)}`}
                               </Text>
                             </>
+                          ) : transferPreview.isToLent ? (
+                            <>
+                              <Text style={styles.impactTransitionText} numberOfLines={1}>
+                                {`${formatCurrency(transferPreview.toBefore)} → ${formatCurrency(transferPreview.toAfter)}`}
+                              </Text>
+                              <Text style={[styles.impactDeltaBadge, { color: colors.primary }]}>
+                                {transferPreview.toReceivableIncreased > 0
+                                  ? `Owed +${formatCurrency(transferPreview.toReceivableIncreased)}`
+                                  : `+${formatCurrency(parsedAmount)}`}
+                              </Text>
+                            </>
                           ) : (
                             <>
                               <Text style={styles.impactTransitionText} numberOfLines={1}>
@@ -1267,11 +1699,22 @@ export default function AddTransactionScreen() {
                           </Text>
                         </View>
                       )}
+
+                      {transferPreview.fromExceedsReceivableBy > 0 && (
+                        <View style={styles.impactWarningRow}>
+                          <MaterialIcons name="info-outline" size={14} color="#D97706" />
+                          <Text style={styles.impactWarningText}>
+                            Exceeds tracked {selectedAccount.name} balance by{' '}
+                            {formatCurrency(transferPreview.fromExceedsReceivableBy)}. Record what
+                            you lent first to avoid a negative balance.
+                          </Text>
+                        </View>
+                      )}
                     </View>
                   )}
                 </View>
 
-                {/* Optional Payment Label for Transfers / EMIs */}
+                {/* Optional Payment Label for Transfers / Debt / EMIs */}
                 <View style={styles.inputContainer}>
                   <Text style={styles.inputLabel}>
                     Payment Label{' '}
@@ -1286,11 +1729,7 @@ export default function AddTransactionScreen() {
                     />
                     <TextInput
                       style={styles.textInput}
-                      placeholder={
-                        selectedToAccount && isLiabilityAccountType(selectedToAccount.type)
-                          ? `e.g. ${selectedToAccount.name} EMI`
-                          : 'e.g. Monthly Transfer, Card Payment'
-                      }
+                      placeholder={transferUiMeta.labelPlaceholder}
                       placeholderTextColor={colors.outline}
                       value={merchant}
                       onChangeText={setMerchant}
@@ -1578,11 +2017,12 @@ export default function AddTransactionScreen() {
                     <View style={styles.debtHelperHeaderRow}>
                       <MaterialIcons name="info-outline" size={18} color="#D97706" />
                       <Text style={styles.debtHelperTitle}>
-                        Paying down {selectedAccount.name} from your bank?
+                        Paying down {selectedAccount.name} or taking a loan?
                       </Text>
                     </View>
                     <Text style={styles.debtHelperBody}>
-                      Recording an expense directly on a loan increases your debt. Switch to a Bank → Loan payment to deduct from your bank and reduce this loan balance.
+                      Recording an expense directly on a loan increases your debt and counts toward
+                      spending. Use Transfer to keep balances and categories accurate:
                     </Text>
                     <TouchableOpacity
                       style={styles.debtHelperPrimaryBtn}
@@ -1594,6 +2034,78 @@ export default function AddTransactionScreen() {
                       </Text>
                       <MaterialIcons name="arrow-forward" size={16} color={colors.onPrimary} />
                     </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.debtInlineLink}
+                      onPress={() => handleSwitchToBorrowTransfer(selectedAccount)}
+                      activeOpacity={0.75}
+                    >
+                      <MaterialIcons name="south-west" size={14} color={colors.primary} />
+                      <Text style={styles.debtInlineLinkText}>
+                        Or borrowed cash into bank? Switch to {selectedAccount.name} → Bank
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+
+                {isSelectedExpenseLent && selectedAccount && (
+                  <View style={styles.debtHelperCardWarn}>
+                    <View style={styles.debtHelperHeaderRow}>
+                      <MaterialIcons name="info-outline" size={18} color="#D97706" />
+                      <Text style={styles.debtHelperTitle}>
+                        Lending money via {selectedAccount.name}?
+                      </Text>
+                    </View>
+                    <Text style={styles.debtHelperBody}>
+                      Recording an expense directly on {selectedAccount.name} reduces what others
+                      owe you instead of deducting from your bank.
+                    </Text>
+                    <TouchableOpacity
+                      style={styles.debtHelperPrimaryBtn}
+                      onPress={() => handleSwitchToLendTransfer(selectedAccount)}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={styles.debtHelperPrimaryBtnText}>
+                        Switch to Bank → {selectedAccount.name}
+                      </Text>
+                      <MaterialIcons name="arrow-forward" size={16} color={colors.onPrimary} />
+                    </TouchableOpacity>
+                  </View>
+                )}
+
+                {looksLikeLending && (
+                  <View style={styles.debtHelperCardInfo}>
+                    <View style={styles.debtHelperHeaderRow}>
+                      <MaterialIcons name="north-east" size={17} color={colors.primary} />
+                      <Text style={styles.debtHelperTitle}>Lending money to someone?</Text>
+                    </View>
+                    <Text style={styles.debtHelperBody}>
+                      Track it as a Transfer so it doesn&apos;t inflate your monthly expenses or
+                      budgets:
+                    </Text>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={styles.splitGap}
+                    >
+                      {lentAccounts.map((acc) => (
+                        <TouchableOpacity
+                          key={acc.id}
+                          style={styles.debtQuickTargetChip}
+                          onPress={() => handleSwitchToLendTransfer(acc)}
+                          activeOpacity={0.75}
+                        >
+                          <MaterialIcons
+                            name={getAccountTypeIcon(acc.type)}
+                            size={14}
+                            color={colors.primary}
+                          />
+                          <Text style={styles.debtQuickTargetText} numberOfLines={1}>
+                            Bank → {acc.name}
+                          </Text>
+                          <MaterialIcons name="arrow-forward" size={14} color={colors.primary} />
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
                   </View>
                 )}
 
@@ -1636,21 +2148,190 @@ export default function AddTransactionScreen() {
                   </View>
                 )}
 
+                {isSelectedIncomeLoanOrBorrowed && selectedAccount && (
+                  <View style={styles.debtHelperCardWarn}>
+                    <View style={styles.debtHelperHeaderRow}>
+                      <MaterialIcons name="info-outline" size={18} color="#D97706" />
+                      <Text style={styles.debtHelperTitle}>
+                        Borrowing money or repaying {selectedAccount.name}?
+                      </Text>
+                    </View>
+                    <Text style={styles.debtHelperBody}>
+                      Recording income directly into {selectedAccount.name} counts toward your
+                      monthly income and does not update your bank balance.
+                    </Text>
+                    <TouchableOpacity
+                      style={styles.debtHelperPrimaryBtn}
+                      onPress={() => handleSwitchToBorrowTransfer(selectedAccount)}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={styles.debtHelperPrimaryBtnText}>
+                        Borrowed: {selectedAccount.name} → Bank
+                      </Text>
+                      <MaterialIcons name="arrow-forward" size={16} color={colors.onPrimary} />
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.debtInlineLink}
+                      onPress={() => handleSwitchToLoanPayment(selectedAccount)}
+                      activeOpacity={0.75}
+                    >
+                      <MaterialIcons name="payments" size={14} color={colors.primary} />
+                      <Text style={styles.debtInlineLinkText}>
+                        Or repaying it? Switch to Bank → {selectedAccount.name}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+
+                {isSelectedIncomeLent && selectedAccount && (
+                  <View style={styles.debtHelperCardWarn}>
+                    <View style={styles.debtHelperHeaderRow}>
+                      <MaterialIcons name="info-outline" size={18} color="#D97706" />
+                      <Text style={styles.debtHelperTitle}>
+                        Someone paid you back?
+                      </Text>
+                    </View>
+                    <Text style={styles.debtHelperBody}>
+                      Recording income on {selectedAccount.name} increases what others owe you
+                      instead of depositing cash into your bank.
+                    </Text>
+                    <TouchableOpacity
+                      style={styles.debtHelperPrimaryBtn}
+                      onPress={() => handleSwitchToLentReturnTransfer(selectedAccount)}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={styles.debtHelperPrimaryBtnText}>
+                        Switch to {selectedAccount.name} → Bank
+                      </Text>
+                      <MaterialIcons name="arrow-forward" size={16} color={colors.onPrimary} />
+                    </TouchableOpacity>
+                  </View>
+                )}
+
+                {looksLikeBorrowingIncome && (
+                  <View style={styles.debtHelperCardInfo}>
+                    <View style={styles.debtHelperHeaderRow}>
+                      <MaterialIcons name="south-west" size={17} color={colors.primary} />
+                      <Text style={styles.debtHelperTitle}>
+                        Taking a loan or borrowing money?
+                      </Text>
+                    </View>
+                    <Text style={styles.debtHelperBody}>
+                      Logging debt as Income inflates your monthly income &amp; category totals.
+                      Track it as a Transfer instead so cash and debt stay accurate:
+                    </Text>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={styles.splitGap}
+                    >
+                      {borrowSourceAccounts.map((acc) => (
+                        <TouchableOpacity
+                          key={acc.id}
+                          style={styles.debtQuickTargetChip}
+                          onPress={() => handleSwitchToBorrowTransfer(acc)}
+                          activeOpacity={0.75}
+                        >
+                          <MaterialIcons
+                            name={getAccountTypeIcon(acc.type)}
+                            size={14}
+                            color={colors.primary}
+                          />
+                          <Text style={styles.debtQuickTargetText} numberOfLines={1}>
+                            {acc.name} → Bank
+                          </Text>
+                          <MaterialIcons name="arrow-forward" size={14} color={colors.primary} />
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+                  </View>
+                )}
+
+                {looksLikeLentReturnIncome && (
+                  <View style={styles.debtHelperCardInfo}>
+                    <View style={styles.debtHelperHeaderRow}>
+                      <MaterialIcons name="call-received" size={17} color={colors.primary} />
+                      <Text style={styles.debtHelperTitle}>Someone paid you back?</Text>
+                    </View>
+                    <Text style={styles.debtHelperBody}>
+                      Track it as a Transfer so it clears your receivable without inflating monthly
+                      income:
+                    </Text>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={styles.splitGap}
+                    >
+                      {lentAccounts.map((acc) => (
+                        <TouchableOpacity
+                          key={acc.id}
+                          style={styles.debtQuickTargetChip}
+                          onPress={() => handleSwitchToLentReturnTransfer(acc)}
+                          activeOpacity={0.75}
+                        >
+                          <MaterialIcons
+                            name={getAccountTypeIcon(acc.type)}
+                            size={14}
+                            color={colors.primary}
+                          />
+                          <Text style={styles.debtQuickTargetText} numberOfLines={1}>
+                            {acc.name} → Bank
+                          </Text>
+                          <MaterialIcons name="arrow-forward" size={14} color={colors.primary} />
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+                  </View>
+                )}
+
                 {type === 'expense' &&
-                  liabilityAccounts.length > 0 &&
+                  (liabilityAccounts.length > 0 || lentAccounts.length > 0) &&
                   !isSelectedExpenseLoanOrBorrowed &&
+                  !isSelectedExpenseLent &&
+                  !looksLikeLending &&
                   !looksLikeDebtPayment && (
                     <TouchableOpacity
                       style={styles.debtInlineLink}
                       onPress={() => {
                         Keyboard.dismiss();
-                        setShowToAccountMenu(true);
+                        if (liabilityAccounts.length > 0) {
+                          setShowToAccountMenu(true);
+                        } else {
+                          handleSwitchToLendTransfer(lentAccounts[0]);
+                        }
                       }}
                       activeOpacity={0.75}
                     >
                       <MaterialIcons name="handshake" size={15} color={colors.primary} />
                       <Text style={styles.debtInlineLinkText}>
-                        Paying a Loan or Credit Card? Link recipient account →
+                        {liabilityAccounts.length > 0
+                          ? 'Paying a Loan, Card, or Lending money? Record as Transfer →'
+                          : 'Lending money to someone? Record as Transfer →'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+
+                {type === 'income' &&
+                  (borrowSourceAccounts.length > 0 || lentAccounts.length > 0) &&
+                  !isSelectedIncomeLoanOrBorrowed &&
+                  !isSelectedIncomeLent &&
+                  !looksLikeBorrowingIncome &&
+                  !looksLikeLentReturnIncome && (
+                    <TouchableOpacity
+                      style={styles.debtInlineLink}
+                      onPress={() => {
+                        Keyboard.dismiss();
+                        if (borrowSourceAccounts.length > 0) {
+                          handleSwitchToBorrowTransfer(borrowSourceAccounts[0]);
+                        } else {
+                          handleSwitchToLentReturnTransfer(lentAccounts[0]);
+                        }
+                      }}
+                      activeOpacity={0.75}
+                    >
+                      <MaterialIcons name="south-west" size={15} color={colors.primary} />
+                      <Text style={styles.debtInlineLinkText}>
+                        Borrowed money, loan received, or got repaid? Switch to Transfer →
                       </Text>
                     </TouchableOpacity>
                   )}
@@ -1726,8 +2407,14 @@ export default function AddTransactionScreen() {
                 <Text style={styles.recurringLabel}>Recurring Transaction</Text>
                 <Text style={styles.recurringSubtext}>
                   {type === 'transfer' && selectedAccount && selectedToAccount
-                    ? isLiabilityAccountType(selectedToAccount.type)
+                    ? activeTransferKind === 'debt_inflow'
+                      ? `Auto-records borrowing from ${selectedAccount.name} into ${selectedToAccount.name} on schedule`
+                      : activeTransferKind === 'debt_payment'
                       ? `Auto-deducts from ${selectedAccount.name} & reduces ${selectedToAccount.name} debt on schedule`
+                      : activeTransferKind === 'lend'
+                      ? `Auto-transfers from ${selectedAccount.name} to ${selectedToAccount.name} on schedule`
+                      : activeTransferKind === 'lent_return'
+                      ? `Auto-records repayment from ${selectedAccount.name} into ${selectedToAccount.name} on schedule`
                       : `Auto-transfers from ${selectedAccount.name} to ${selectedToAccount.name} on schedule`
                     : 'Mark if this happens regularly'}
                 </Text>
@@ -3043,6 +3730,54 @@ const getStyles = (colors: ThemeColors) => {
     fullscreenImage: {
       width: '100%',
       height: '100%',
+    },
+    transferFlowSection: {
+      gap: 8,
+    },
+    transferFlowRow: {
+      gap: 8,
+      paddingHorizontal: 2,
+    },
+    transferFlowChip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      paddingHorizontal: 12,
+      paddingVertical: 7,
+      borderRadius: 16,
+      backgroundColor: colors.surfaceContainer,
+      borderWidth: 1,
+      borderColor: colors.outlineVariant,
+    },
+    transferFlowChipActive: {
+      backgroundColor: colors.primary,
+      borderColor: colors.primary,
+    },
+    transferFlowChipText: {
+      ...typography.labelMd,
+      fontSize: 12,
+      fontFamily: 'Manrope_600SemiBold',
+      color: colors.onSurfaceVariant,
+    },
+    transferFlowChipTextActive: {
+      color: colors.onPrimary,
+      fontFamily: 'Manrope_700Bold',
+    },
+    transferModeBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      backgroundColor: colors.primaryContainer + '35',
+      borderRadius: 10,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+    },
+    transferModeBannerText: {
+      ...typography.labelMd,
+      fontSize: 11,
+      color: colors.onSurface,
+      flex: 1,
+      lineHeight: 15,
     },
     transferRouteCard: {
       backgroundColor: colors.surfaceContainerLow,

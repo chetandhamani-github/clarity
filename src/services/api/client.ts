@@ -125,10 +125,11 @@ class ApiClient {
 
     this.logRequest(method, url, body);
 
+    const isSameOrigin = !endpoint.startsWith('http') || url.startsWith(cleanBaseUrl);
     const headers: Record<string, string> = {
       Accept: 'application/json',
       'Content-Type': 'application/json',
-      ...(this.authToken ? { Authorization: `Bearer ${this.authToken}` } : {}),
+      ...(this.authToken && isSameOrigin ? { Authorization: `Bearer ${this.authToken}` } : {}),
       ...(method !== 'GET' ? { 'X-Idempotency-Key': `${Date.now()}-${Math.random().toString(36).substring(2, 9)}` } : {}),
       ...options?.headers,
     };

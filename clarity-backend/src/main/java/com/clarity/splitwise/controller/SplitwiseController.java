@@ -29,9 +29,10 @@ public class SplitwiseController {
             @RequestHeader(value = "Authorization", required = false) String authHeader,
             @RequestBody SplitSyncRequest request) {
 
+        boolean hasBearer = authHeader != null && authHeader.trim().startsWith("Bearer ");
         String installationId = (installationIdHeader != null && !installationIdHeader.trim().isEmpty())
                 ? installationIdHeader.trim()
-                : (request.getInstallationId() != null ? request.getInstallationId().trim() : null);
+                : (!hasBearer && request.getInstallationId() != null ? request.getInstallationId().trim() : null);
 
         SplitSyncResponse response = splitwiseService.sync(installationId, request, authHeader);
         return ResponseEntity.ok(response);

@@ -2443,9 +2443,12 @@ function parseTransactionRowWithMeta(rowText: string): ParsedPdfRowResult | null
       txTag = debit.tag;
       confidence = 'explicit';
     } else if (credit.value > 0 && debit.value > 0) {
-      txAmount = credit.value;
-      type = 'income';
-      txTag = credit.tag;
+      // Narration may contain a decimal number; prefer narration direction rather than assuming credit.
+      const narrDir = inferDirectionFromNarration(remaining);
+      type = narrDir ?? 'expense';
+      txAmount = type === 'income' ? credit.value : debit.value;
+      txTag = type === 'income' ? credit.tag : debit.tag;
+      confidence = narrDir ? 'inferred' : 'default';
     } else {
       txAmount = nonZeroTokens[0].value;
       txTag = nonZeroTokens[0].tag;
@@ -2912,24 +2915,45 @@ function parseBankStatementPdfTextWithMeta(text: string): InternalPdfParseResult
     confidences,
     openingBalance
   );
+  for (let txIdx = 0; txIdx < transactions.length; txIdx++) {
+    if (resolvedByBalance[txIdx]) {
+      transactions[txIdx].category = LocalCategorizerEngine.categorize({
+        merchant: transactions[txIdx].merchant,
+        type: transactions[txIdx].type === 'income' ? 'CREDIT' : 'DEBIT',
+      });
+    }
+  }
 
   let closingBalance: number | undefined;
   let statementDate: string | undefined;
 
   const summaryBalanceMatch = text.match(
-    /(?:closing\s*bal(?:ance)?|available\s*bal(?:ance)?|clear\s*bal(?:ance)?|total\s*bal(?:ance)?|net\s*bal(?:ance)?)\s*(?:is|was|:|-)?\s*(?:rs\.?|inr|usd|eur|gbp|₹|\$|€|£)?\s*([\d,]+(?:\.\d{1,2})?)/i
+    /(?:closing\s*bal(?:ance)?|available\s*bal(?:ance)?|clear\s*bal(?:ance)?|total\s*bal(?:ance)?|net\s*bal(?:ance)?)(?:\s*(?:is|was|:)\s*|\s+-\s+|\s+)(-?)\s*(?:rs\.?|inr|usd|eur|gbp|₹|\$|€|£)?\s*(-?)\s*([\d,]+(?:\.\d{1,2})?)\s*(-?)\s*(DR|CR)?/i
   );
-  if (summaryBalanceMatch && summaryBalanceMatch[1]) {
-    const parsed = parseFloat(summaryBalanceMatch[1].replace(/,/g, ''));
-    if (!isNaN(parsed)) closingBalance = parsed;
+  if (summaryBalanceMatch && summaryBalanceMatch[3]) {
+    const parsed = parseFloat(summaryBalanceMatch[3].replace(/,/g, ''));
+    if (!isNaN(parsed)) {
+      const isNegative =
+        summaryBalanceMatch[1] === '-' ||
+        summaryBalanceMatch[2] === '-' ||
+        summaryBalanceMatch[4] === '-' ||
+        (summaryBalanceMatch[5] || '').toUpperCase() === 'DR';
+      closingBalance = isNegative ? -Math.abs(parsed) : parsed;
+    }
   }
 
   if (closingBalance === undefined) {
     const txsWithBalance = transactions.filter((t) => t.balance !== undefined);
     if (txsWithBalance.length > 0) {
-      const sortedByDateDesc = [...txsWithBalance].sort((a, b) => b.date.localeCompare(a.date));
-      closingBalance = sortedByDateDesc[0].balance;
-      statementDate = sortedByDateDesc[0].date;
+      const firstDate = txsWithBalance[0].date;
+      const lastDate = txsWithBalance[txsWithBalance.length - 1].date;
+      const maxDate = txsWithBalance.reduce((max, t) => (t.date > max ? t.date : max), firstDate);
+      const isChronological = firstDate <= lastDate;
+      const closingRow = isChronological
+        ? [...txsWithBalance].reverse().find((t) => t.date === maxDate)!
+        : txsWithBalance.find((t) => t.date === maxDate)!;
+      closingBalance = closingRow.balance;
+      statementDate = closingRow.date;
     }
   }
 
@@ -3362,7 +3386,14 @@ function applyPdfCoordinateColumnHints(
     const distCredit = Math.abs(x - refCreditX);
     if (Math.abs(distDebit - distCredit) < 8) continue;
 
-    transactions[i].type = distCredit < distDebit ? 'income' : 'expense';
+    const nextType = distCredit < distDebit ? 'income' : 'expense';
+    if (transactions[i].type !== nextType) {
+      transactions[i].type = nextType;
+      transactions[i].category = LocalCategorizerEngine.categorize({
+        merchant: transactions[i].merchant,
+        type: nextType === 'income' ? 'CREDIT' : 'DEBIT',
+      });
+    }
   }
 }
 

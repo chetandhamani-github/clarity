@@ -301,22 +301,36 @@ export async function getSpentByCategory(
   for (const row of rows) {
     if (row.splits_json) {
       try {
-        const splits = JSON.parse(row.splits_json);
+        const splits: unknown = JSON.parse(row.splits_json);
         if (Array.isArray(splits) && splits.length > 0) {
-          for (const s of splits) {
-            if (s.category && s.amount) {
-              const norm = normalizeCategoryName(String(s.category), 'expense');
-              result[norm] = (result[norm] || 0) + Number(s.amount);
+          let allocated = 0;
+          let appliedAny = false;
+          for (const raw of splits) {
+            if (!raw || typeof raw !== 'object') continue;
+            const s = raw as { category?: unknown; amount?: unknown };
+            const splitAmt = Number(s.amount);
+            if (typeof s.category === 'string' && s.category.trim() && Number.isFinite(splitAmt) && splitAmt > 0) {
+              const norm = normalizeCategoryName(s.category, 'expense');
+              result[norm] = Math.round(((result[norm] || 0) + splitAmt) * 100) / 100;
+              allocated += splitAmt;
+              appliedAny = true;
             }
           }
-          continue;
+          if (appliedAny) {
+            const remainder = Math.round((row.amount - allocated) * 100) / 100;
+            if (remainder > 0.01) {
+              const norm = normalizeCategoryName(row.category, 'expense');
+              result[norm] = Math.round(((result[norm] || 0) + remainder) * 100) / 100;
+            }
+            continue;
+          }
         }
       } catch {
         // Fallback to row.category
       }
     }
     const norm = normalizeCategoryName(row.category, 'expense');
-    result[norm] = (result[norm] || 0) + row.amount;
+    result[norm] = Math.round(((result[norm] || 0) + row.amount) * 100) / 100;
   }
 
   return result;

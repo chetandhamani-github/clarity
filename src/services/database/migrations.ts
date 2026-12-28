@@ -339,6 +339,7 @@ export async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
       notes TEXT DEFAULT '',
       is_recurring INTEGER NOT NULL DEFAULT 0,
       frequency TEXT CHECK(frequency IN ('one_time', 'weekly', 'monthly', 'quarterly', 'yearly')) DEFAULT 'one_time',
+      anchor_day INTEGER,
       last_paid_date TEXT,
       paid_transaction_id TEXT,
       payment_url TEXT,
@@ -348,6 +349,9 @@ export async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE INDEX IF NOT EXISTS idx_bills_sms_id ON bills(sms_id);
+    CREATE INDEX IF NOT EXISTS idx_bills_account_ref ON bills(account_reference);
 
     CREATE TABLE IF NOT EXISTS subscriptions (
       id TEXT PRIMARY KEY NOT NULL,
@@ -469,30 +473,50 @@ export async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
     // Index may already exist
   }
 
-  // Safe migration for notifications table CHECK constraint expansion
+  // Safe atomic migration for notifications table CHECK constraint expansion
   try {
     const tableSql = await db.getFirstAsync<{ sql: string }>(
       "SELECT sql FROM sqlite_master WHERE type='table' AND name='notifications';"
     );
     if (tableSql?.sql && !tableSql.sql.includes("'bill'")) {
-      await db.execAsync(`
-        CREATE TABLE IF NOT EXISTS notifications_new (
-          id TEXT PRIMARY KEY NOT NULL,
-          title TEXT NOT NULL,
-          description TEXT NOT NULL,
-          type TEXT NOT NULL CHECK(type IN ('alert', 'milestone', 'bill', 'budget', 'account', 'system', 'default')) DEFAULT 'default',
-          is_read INTEGER NOT NULL DEFAULT 0,
-          created_at TEXT NOT NULL DEFAULT (datetime('now')),
-          action_url TEXT NOT NULL DEFAULT ''
-        );
-        INSERT OR IGNORE INTO notifications_new SELECT * FROM notifications;
-        DROP TABLE notifications;
-        ALTER TABLE notifications_new RENAME TO notifications;
-        CREATE INDEX IF NOT EXISTS idx_notifications_read ON notifications(is_read);
-      `);
+      const migrateNotifications = async () => {
+        await db.execAsync(`
+          CREATE TABLE IF NOT EXISTS notifications_new (
+            id TEXT PRIMARY KEY NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL,
+            type TEXT NOT NULL CHECK(type IN ('alert', 'milestone', 'bill', 'budget', 'account', 'system', 'default')) DEFAULT 'default',
+            is_read INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            action_url TEXT NOT NULL DEFAULT ''
+          );
+          INSERT OR IGNORE INTO notifications_new SELECT * FROM notifications;
+          DROP TABLE notifications;
+          ALTER TABLE notifications_new RENAME TO notifications;
+          CREATE INDEX IF NOT EXISTS idx_notifications_read ON notifications(is_read);
+        `);
+      };
+      if (typeof db.withTransactionAsync === 'function') {
+        await db.withTransactionAsync(migrateNotifications);
+      } else {
+        await db.execAsync('BEGIN TRANSACTION');
+        try {
+          await migrateNotifications();
+          await db.execAsync('COMMIT');
+        } catch (err) {
+          await db.execAsync('ROLLBACK');
+          throw err;
+        }
+      }
     }
   } catch {
     // Notifications migration fallback
+  }
+
+  try {
+    await db.execAsync('ALTER TABLE bills ADD COLUMN anchor_day INTEGER;');
+  } catch {
+    // Column already exists
   }
 
   // Migrate any remaining legacy bill_reminders rows into canonical bills table, then clean up duplicates
@@ -547,6 +571,24 @@ export async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
     }
   } catch {
     // Non-fatal fallback; keeps DB boot resilient
+  }
+
+  try {
+    await db.execAsync(`
+      UPDATE transactions
+      SET category = 'Refunds'
+      WHERE parsed_tx_id LIKE 'splitwise_settlement_%'
+        AND type = 'income'
+        AND category IN ('Loan & Debt Repayment', 'Loans & EMI');
+
+      UPDATE transactions
+      SET category = 'Loans & EMI'
+      WHERE parsed_tx_id LIKE 'splitwise_settlement_%'
+        AND type = 'expense'
+        AND category = 'Loan & Debt Repayment';
+    `);
+  } catch {
+    // Non-fatal; parsed_tx_id column is added by subsequent runtime guards on older schemas
   }
 }
 

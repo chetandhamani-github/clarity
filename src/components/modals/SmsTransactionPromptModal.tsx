@@ -13,12 +13,13 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { useTheme, typography, ThemeColors } from '@/theme';
 import { useSmsStore } from '@/store/useSmsStore';
 import { useAccounts } from '@/hooks/use-accounts';
+import { useAppStore } from '@/store/use-app-store';
 import { useQueryClient } from '@tanstack/react-query';
 import { invalidateAnalyticsAndHealthQueries } from '@/hooks/use-financial-health';
 import { normalizeNotificationMask } from '@/modules/notifications/services/notificationLedgerService';
 import { resolveTargetAccountPreview } from '@/modules/notifications/services/notificationLedgerService';
 import { getAccountTypeShortLabel } from '@/utils/account-metrics';
-import { formatCurrency, formatDate } from '@/utils/format';
+import { formatCurrencyPrivacy, formatDate } from '@/utils/format';
 import { getAccountTypeIcon, getCategoryIcon } from '@/utils/icons';
 import { hasMeaningfulMerchant } from '@/utils/transaction-display';
 import type { ParsedTransaction } from '@/modules/sms/types';
@@ -36,6 +37,7 @@ export function SmsTransactionPromptModal({ visible, onDismiss }: Props) {
   const queryClient = useQueryClient();
 
   const { accounts } = useAccounts();
+  const hideBalances = useAppStore((state) => state.hideBalances);
   const pendingTransactions = useSmsStore((state) => state.pendingTransactions);
   const importPendingTransactions = useSmsStore((state) => state.importPendingTransactions);
   const dismissPendingTransactions = useSmsStore((state) => state.dismissPendingTransactions);
@@ -238,7 +240,7 @@ export function SmsTransactionPromptModal({ visible, onDismiss }: Props) {
                         hasMeaningfulMerchant(pickingTx)
                           ? pickingTx.merchant.trim()
                           : pickingTx.category}{' '}
-                        • {formatCurrency(pickingTx.amount)}
+                        • {formatCurrencyPrivacy(pickingTx.amount, false, hideBalances)}
                       </Text>
                     </View>
                   </View>
@@ -331,7 +333,7 @@ export function SmsTransactionPromptModal({ visible, onDismiss }: Props) {
                                 {showLastFour ? ` ••${acc.lastFour}` : ''}
                               </Text>
                               <Text style={styles.itemMeta} numberOfLines={1}>
-                                {getAccountTypeShortLabel(acc.type)} • {formatCurrency(acc.balance)}
+                                {getAccountTypeShortLabel(acc.type)} • {formatCurrencyPrivacy(acc.balance, false, hideBalances)}
                               </Text>
                             </View>
                             {isChosen && (
@@ -379,7 +381,7 @@ export function SmsTransactionPromptModal({ visible, onDismiss }: Props) {
                         Selected ({selectedCount}/{totalCount})
                       </Text>
                       <Text style={styles.summaryAmount}>
-                        {formatCurrency(totalSelectedAmount)}
+                        {formatCurrencyPrivacy(totalSelectedAmount, false, hideBalances)}
                       </Text>
                     </View>
                     <TouchableOpacity
@@ -519,7 +521,7 @@ export function SmsTransactionPromptModal({ visible, onDismiss }: Props) {
                                   numberOfLines={1}
                                 >
                                   {isCredit ? '+' : '-'}
-                                  {formatCurrency(item.amount)}
+                                  {formatCurrencyPrivacy(item.amount, false, hideBalances)}
                                 </Text>
                                 <View
                                   style={[

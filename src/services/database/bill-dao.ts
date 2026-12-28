@@ -682,6 +682,7 @@ export async function getMonthlyBillSummary(
   let paidCount = 0;
 
   for (const row of rows) {
+    if (row.status === 'DISMISSED') continue;
     totalCommitted += row.amount_due;
     if (row.status === 'PAID') {
       totalPaid += row.amount_due;
@@ -696,30 +697,30 @@ export async function getMonthlyBillSummary(
     }
   }
 
-  // Also include modern bills module if bill_reminders is empty
-  if (rows.length === 0) {
-    try {
-      const modernRows = await db.getAllAsync<{ amount: number; status: string }>(
-        `SELECT amount, status FROM bills WHERE due_date LIKE ?`,
-        [`${monthStr}%`]
-      );
-      if (modernRows && modernRows.length > 0) {
-        for (const mRow of modernRows) {
-          totalCommitted += mRow.amount;
-          if (mRow.status === 'paid') {
-            totalPaid += mRow.amount;
-            paidCount++;
-          } else if (mRow.status === 'overdue') {
-            totalOverdue += mRow.amount;
-            totalPending += mRow.amount;
-            upcomingCount++;
-          } else if (mRow.status === 'upcoming') {
-            totalPending += mRow.amount;
-            upcomingCount++;
-          }
-        }
+  // Always include modern bills (deduplicated against legacy bill_reminders by id)
+  const legacyIds = new Set(rows.map((r) => r.id));
+  try {
+    const modernRows = await db.getAllAsync<{ id: string; amount: number; status: string }>(
+      `SELECT id, amount, status FROM bills WHERE due_date LIKE ?`,
+      [`${monthStr}%`]
+    );
+    for (const mRow of modernRows) {
+      if (legacyIds.has(mRow.id) || mRow.status === 'dismissed') continue;
+      totalCommitted += mRow.amount;
+      if (mRow.status === 'paid') {
+        totalPaid += mRow.amount;
+        paidCount++;
+      } else if (mRow.status === 'overdue') {
+        totalOverdue += mRow.amount;
+        totalPending += mRow.amount;
+        upcomingCount++;
+      } else if (mRow.status === 'upcoming') {
+        totalPending += mRow.amount;
+        upcomingCount++;
       }
-    } catch {}
+    }
+  } catch {
+    // bills table may not exist in older schemas
   }
 
   return {

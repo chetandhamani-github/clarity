@@ -286,7 +286,7 @@ export function SettlementScreen() {
           amount: amt,
           type: txType,
           merchant,
-          category: 'Loan & Debt Repayment',
+          category: isTheyPaid ? 'Refunds' : 'Loans & EMI',
           date: data.date === todayStr ? new Date().toISOString() : data.date,
           isRecurring: false,
           note,
@@ -336,11 +336,8 @@ export function SettlementScreen() {
 
   const fullSettlementAmount = useMemo(() => {
     if (!personBalance) return 0;
-    if (selectedType === 'YOU_PAID') {
-      return personBalance.remainingPayable ?? Math.abs(personBalance.netBalance);
-    }
-    return personBalance.remainingReceivable;
-  }, [personBalance, selectedType]);
+    return Math.abs(personBalance.netBalance);
+  }, [personBalance]);
 
   return (
     <View
@@ -449,7 +446,7 @@ export function SettlementScreen() {
                       personBalance.status === 'YOU_OWE' && styles.negativeText,
                     ]}
                   >
-                    {personBalance.statusLabel}: {formatCurrencyPrivacy(Math.abs(personBalance.netBalance), hideBalances)}
+                    {personBalance.statusLabel}: {formatCurrencyPrivacy(Math.abs(personBalance.netBalance), false, hideBalances)}
                   </Text>
                 )}
               </View>
@@ -720,7 +717,7 @@ export function SettlementScreen() {
                   Current
                 </Text>
                 <Text style={[styles.previewValue, { color: colors.onSurface }]}>
-                  {formatCurrencyPrivacy(personBalance.netBalance, hideBalances)}
+                  {formatCurrencyPrivacy(personBalance.netBalance, false, hideBalances)}
                 </Text>
               </View>
 
@@ -752,7 +749,7 @@ export function SettlementScreen() {
                 >
                   {projectedBalance === 0
                     ? 'Settled (₹0)'
-                    : formatCurrencyPrivacy(projectedBalance, hideBalances)}
+                    : formatCurrencyPrivacy(projectedBalance, false, hideBalances)}
                 </Text>
               </View>
             </View>
@@ -914,7 +911,7 @@ export function SettlementScreen() {
                       <Text
                         style={[styles.accountSelectorBalance, { color: colors.onSurfaceVariant }]}
                       >
-                        Balance: {formatCurrencyPrivacy(selectedAccount.balance, hideBalances)}
+                        Balance: {formatCurrencyPrivacy(selectedAccount.balance, false, hideBalances)}
                       </Text>
                     )}
                   </View>
@@ -931,7 +928,7 @@ export function SettlementScreen() {
                   </Text>
                 </View>
                 <Text style={[styles.reconcileHelpText, { color: colors.onSurfaceVariant }]}>
-                  Updates actual balance & creates linked ledger transaction
+                  Updates balance • Logs as {isTheyPaid ? 'Refunds' : 'Loans & EMI'}
                 </Text>
               </View>
             </View>
@@ -1314,7 +1311,7 @@ export function SettlementScreen() {
                           { color: colors.onSurfaceVariant },
                         ]}
                       >
-                        {acc.institution} • {formatCurrencyPrivacy(acc.balance, hideBalances)}
+                        {acc.institution} • {formatCurrencyPrivacy(acc.balance, false, hideBalances)}
                       </Text>
                     </View>
                     {isSelected && (

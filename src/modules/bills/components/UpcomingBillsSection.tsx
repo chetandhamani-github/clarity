@@ -227,7 +227,7 @@ export function UpcomingBillsSection({ daysAhead = 30 }: UpcomingBillsSectionPro
                     {bill.accountReference || `Due ${formatDate(bill.dueDate, 'month-day')}`}
                   </Text>
                   <Text style={[styles.amount, { color: colors.onSurface }]}>
-                    {formatCurrencyPrivacy(bill.amount, hideBalances)}
+                    {formatCurrencyPrivacy(bill.amount, false, hideBalances)}
                   </Text>
                 </View>
 

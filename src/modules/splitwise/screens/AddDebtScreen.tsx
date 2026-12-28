@@ -60,7 +60,7 @@ export function AddDebtScreen() {
     description?: string;
   }>();
 
-  const { people, debts, settlements, addDebt, loadPeople, isLoading } = useSplitwiseStore();
+  const { people, debts, settlements, expenses, addDebt, loadPeople, isLoading } = useSplitwiseStore();
 
   const currencySymbol = getCurrencySymbol();
   const todayStr = useMemo(() => getLocalTodayYmd(), []);
@@ -133,9 +133,10 @@ export function AddDebtScreen() {
       selectedPerson.id,
       debts,
       settlements,
-      selectedPerson
+      selectedPerson,
+      expenses
     );
-  }, [selectedPerson, debts, settlements]);
+  }, [selectedPerson, debts, settlements, expenses]);
 
   const filteredPeople = useMemo(() => {
     if (!friendSearch.trim()) return people;
@@ -310,7 +311,7 @@ export function AddDebtScreen() {
                       personBalance.status === 'YOU_OWE' && styles.youOweText,
                     ]}
                   >
-                    {personBalance.statusLabel}: {formatCurrencyPrivacy(Math.abs(personBalance.netBalance), hideBalances)}
+                    {personBalance.statusLabel}: {formatCurrencyPrivacy(Math.abs(personBalance.netBalance), false, hideBalances)}
                   </Text>
                 )}
               </View>
