@@ -81,8 +81,8 @@ describe('resetEntireAppData', () => {
     useSmsStore.setState({
       pendingTransactions: [{ id: 'tx-1' } as any],
       reviewQueueCount: 2,
-      isPromptVisible: true,
     });
+    useSmsStore.getState().openTransactionPrompt();
 
     useNotificationStore.setState({
       detectedBillModalVisible: true,
@@ -157,7 +157,7 @@ describe('resetEntireAppData', () => {
     expect(useSplitwiseStore.getState().searchQuery).toBe('');
     expect(useSmsStore.getState().pendingTransactions).toEqual([]);
     expect(useSmsStore.getState().reviewQueueCount).toBe(0);
-    expect(useSmsStore.getState().isPromptVisible).toBe(false);
+    expect(useSmsStore.getState().promptTransactions).toEqual([]);
     expect(useNotificationStore.getState().detectedBillModalVisible).toBe(false);
     expect(useNotificationStore.getState().detectedBillQueue).toEqual([]);
     expect(refreshHealthSpy).toHaveBeenCalled();

@@ -26,18 +26,15 @@ jest.mock('@/modules/sms/storage/smsDao', () => ({
     getExistingSmsIds: jest.fn().mockResolvedValue(new Set()),
     saveSmsBatch: jest.fn().mockResolvedValue(undefined),
     saveNotification: jest.fn(),
-    getUnlinkedParsedTransactions: jest.fn().mockResolvedValue([]),
     findPotentialDuplicates: jest.fn(),
   },
 }));
 
-const mockSetPendingTransactions = jest.fn();
-const mockOpenTransactionPrompt = jest.fn();
+const mockSyncPending = jest.fn().mockResolvedValue([]);
 jest.mock('@/store/useSmsStore', () => ({
   useSmsStore: {
     getState: () => ({
-      setPendingTransactions: mockSetPendingTransactions,
-      openTransactionPrompt: mockOpenTransactionPrompt,
+      syncPendingTransactions: mockSyncPending,
       refreshReviewQueueCount: jest.fn().mockResolvedValue(undefined),
     }),
   },
@@ -212,7 +209,6 @@ describe('NotificationParsingService', () => {
 
   it('parses, saves, and queues a non-duplicate transaction notification for user confirmation', async () => {
     (NotificationBillExtractor.extractBill as jest.Mock).mockReturnValue(null);
-    (SmsDao.getUnlinkedParsedTransactions as jest.Mock).mockImplementationOnce(async () => []);
 
     const result = await NotificationParsingService.processNotification(
       sampleTransactionNotification
@@ -225,13 +221,13 @@ describe('NotificationParsingService', () => {
       expect(result.transaction.merchant).toBe('Chai Point');
       expect(result.transaction.bank).toBe('HDFC Bank');
       expect(result.transaction.accountMask).toBe('1234');
+      expect(mockSyncPending).toHaveBeenCalledWith({ autoPrompt: [result.transaction.id] });
     }
 
     expect(SmsDao.saveSmsBatch).not.toHaveBeenCalled();
     expect(SmsDao.saveNotification).toHaveBeenCalledTimes(1);
     expect(NotificationLedgerService.importParsedTransactions).not.toHaveBeenCalled();
-    expect(mockSetPendingTransactions).toHaveBeenCalledTimes(1);
-    expect(mockOpenTransactionPrompt).toHaveBeenCalledTimes(1);
+    expect(mockSyncPending).toHaveBeenCalledTimes(1);
   });
 
   it('detects cross-app duplicates and enriches original via NotificationLedgerService', async () => {
@@ -320,6 +316,25 @@ describe('NotificationParsingService', () => {
     expect(SmsDao.saveNotification).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['AMBIGUOUS_TYPE', '₹250 paid to Rahul. ₹250 credited from Anita'],
+    ['LOW_CONFIDENCE', '₹450 debited and ₹500 credited to your account'],
+    ['MISSING_AMOUNT', 'A/c XX1234 debited. Avl Bal ₹12,500.00'],
+  ])('queues %s silently without importing or prompting', async (reason, text) => {
+    const result = await NotificationParsingService.processNotification({
+      ...sampleTransactionNotification,
+      title: 'Transaction alert',
+      text,
+    });
+    expect(result).toEqual({ type: 'IGNORED', reason: `SENT_TO_REVIEW_QUEUE: ${reason}` });
+    expect(SmsDao.saveNotification).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ reason, status: 'pending' })
+    );
+    expect(mockSyncPending).not.toHaveBeenCalled();
+    expect(NotificationLedgerService.importParsedTransactions).not.toHaveBeenCalled();
+  });
+
   it('defers modal prompt sync during batch draining when deferPromptSync is true', async () => {
     (NotificationBillExtractor.extractBill as jest.Mock).mockReturnValue(null);
 
@@ -330,8 +345,7 @@ describe('NotificationParsingService', () => {
 
     expect(result.type).toBe('TRANSACTION');
     expect(SmsDao.saveNotification).toHaveBeenCalledTimes(1);
-    expect(mockSetPendingTransactions).not.toHaveBeenCalled();
-    expect(mockOpenTransactionPrompt).not.toHaveBeenCalled();
+    expect(mockSyncPending).not.toHaveBeenCalled();
   });
 
   it('deduplicates same-bank updated alerts lacking merchant or reference number', async () => {
@@ -374,16 +388,16 @@ describe('NotificationParsingService', () => {
 
     jest.mocked(SmsDao.saveNotification).mockRejectedValueOnce(new Error('disk full'));
     await expect(process()).rejects.toThrow('disk full');
-    expect(mockOpenTransactionPrompt).not.toHaveBeenCalled();
+    expect(mockSyncPending).not.toHaveBeenCalled();
     await expect(process()).resolves.toMatchObject({ type: 'TRANSACTION', isDuplicate: false });
-    expect(mockOpenTransactionPrompt).toHaveBeenCalledTimes(1);
+    expect(mockSyncPending).toHaveBeenCalledTimes(1);
   });
 
   it('does not prompt twice when a queued delivery has already been saved', async () => {
     jest.mocked(SmsDao.saveNotification).mockResolvedValueOnce(false);
     await expect(NotificationParsingService.processNotification(sampleTransactionNotification))
       .resolves.toEqual({ type: 'IGNORED', reason: 'ALREADY_PROCESSED' });
-    expect(mockOpenTransactionPrompt).not.toHaveBeenCalled();
+    expect(mockSyncPending).not.toHaveBeenCalled();
   });
 
   it('matches persisted notifications in either order and keeps the original primary', async () => {
@@ -409,6 +423,6 @@ describe('NotificationParsingService', () => {
         type: 'TRANSACTION', transaction: { isDuplicate: true, duplicateOf: first.transaction.id },
       });
     }
-    expect(mockOpenTransactionPrompt).toHaveBeenCalledTimes(1);
+    expect(mockSyncPending).toHaveBeenCalledTimes(1);
   });
 });

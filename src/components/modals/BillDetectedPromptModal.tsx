@@ -32,7 +32,7 @@ export function BillDetectedPromptModal() {
   const bill = useNotificationStore((state) => state.activeDetectedBill);
   const activeDetectedBillId = useNotificationStore((state) => state.activeDetectedBillId);
   const closeDetectedBillModal = useNotificationStore((state) => state.closeDetectedBillModal);
-  const isTransactionPromptVisible = useSmsStore((state) => state.isPromptVisible);
+  const isTransactionPromptVisible = useSmsStore((state) => state.promptTransactions.length > 0);
   const hideBalances = useAppStore((state) => state.hideBalances);
 
   if (!bill) return null;

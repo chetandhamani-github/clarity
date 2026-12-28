@@ -146,7 +146,7 @@ async function executeResetEntireAppData(queryClient?: QueryClient): Promise<voi
       analytics: null,
       reviewQueueCount: 0,
       pendingTransactions: [],
-      isPromptVisible: false,
+      promptTransactions: [],
     });
 
     useNotificationStore.setState({

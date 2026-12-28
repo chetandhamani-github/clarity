@@ -248,7 +248,7 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
       if (pending.length === 0) return 0;
 
       let processedCount = 0;
-      let hasNewTransaction = false;
+      const newTransactionIds: string[] = [];
       const ackedIds: string[] = [];
 
       for (const notif of pending) {
@@ -272,7 +272,7 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
             get().showDetectedBillModal(result.bill, result.billId);
           }
           if (result.type === 'TRANSACTION' && !result.isDuplicate) {
-            hasNewTransaction = true;
+            newTransactionIds.push(result.transaction.id);
           }
           if (result.type !== 'IGNORED') {
             processedCount++;
@@ -290,7 +290,7 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
         await useSmsStore.getState().refreshReviewQueueCount().catch(() => {});
         await useSmsStore
           .getState()
-          .syncPendingTransactions({ openPrompt: hasNewTransaction });
+          .syncPendingTransactions({ autoPrompt: newTransactionIds });
       } catch {
         // Ignore store sync failure in isolated tests
       }

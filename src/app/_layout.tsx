@@ -63,7 +63,7 @@ export default function RootLayout() {
   const [isScreenShielded, setIsScreenShielded] = useState(false);
   const [showDrivePrompt, setShowDrivePrompt] = useState(false);
   const [showNotificationPrompt, setShowNotificationPrompt] = useState(false);
-  const isTransactionPromptVisible = useSmsStore((state) => state.isPromptVisible);
+  const isTransactionPromptVisible = useSmsStore((state) => state.promptTransactions.length > 0);
   const closeTransactionPrompt = useSmsStore((state) => state.closeTransactionPrompt);
   const isNotificationDisclosureVisible = useNotificationStore((state) => state.isDisclosureVisible);
   const closeNotificationDisclosure = useNotificationStore((state) => state.closeDisclosure);
@@ -198,12 +198,12 @@ export default function RootLayout() {
           const { useAuthStore } = await import('@/store/use-auth-store');
           await useAuthStore.getState().initializeAuth().catch(() => {});
 
-          // Refresh review queue and surface any unlinked parsed transactions on app launch
+          // Restore pending alerts and prompt only for confident matches.
           const { useSmsStore: smsStore } = await import('@/store/useSmsStore');
           await smsStore.getState().refreshReviewQueueCount().catch(() => {});
           await smsStore
             .getState()
-            .syncPendingTransactions({ openPrompt: true })
+            .syncPendingTransactions({ autoPrompt: 'all' })
             .catch(() => []);
         } catch {
           // Recurring processing error ignored

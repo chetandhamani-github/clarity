@@ -10,6 +10,7 @@ import { useSmsStore } from './useSmsStore';
 jest.mock('@/modules/notifications/services/notificationLedgerService', () => ({
   NotificationLedgerService: {
     collapseUnlinkedDuplicates: jest.fn(),
+    getAutomaticPromptTransactions: jest.fn(),
     importParsedTransactions: jest.fn(),
   },
 }));
@@ -59,6 +60,7 @@ const makeParsedTx = (overrides: Partial<ParsedTransaction> = {}): ParsedTransac
   accountMask: '1234',
   timestamp: 1732000000000,
   confidence: 0.95,
+  referenceNumber: '412345678901',
   isDuplicate: false,
   createdAt: '2026-11-27T00:00:00.000Z',
   ...overrides,
@@ -71,7 +73,7 @@ describe('useSmsStore & useNotificationStore batch sync', () => {
       analytics: null,
       reviewQueueCount: 0,
       pendingTransactions: [],
-      isPromptVisible: false,
+      promptTransactions: [],
     });
     useNotificationStore.setState({
       isEnabled: true,
@@ -115,7 +117,8 @@ describe('useSmsStore & useNotificationStore batch sync', () => {
       primary,
     ]);
 
-    const result = await useSmsStore.getState().syncPendingTransactions({ openPrompt: true });
+    jest.mocked(NotificationLedgerService.getAutomaticPromptTransactions).mockResolvedValueOnce([primary]);
+    const result = await useSmsStore.getState().syncPendingTransactions({ autoPrompt: 'all' });
 
     expect(NotificationLedgerService.collapseUnlinkedDuplicates).toHaveBeenCalledWith([
       primary,
@@ -123,7 +126,73 @@ describe('useSmsStore & useNotificationStore batch sync', () => {
     ]);
     expect(result).toEqual([primary]);
     expect(useSmsStore.getState().pendingTransactions).toEqual([primary]);
-    expect(useSmsStore.getState().isPromptVisible).toBe(true);
+    expect(useSmsStore.getState().promptTransactions).toEqual([primary]);
+  });
+
+  it('keeps weak alerts silent on launch and after a newer notification', async () => {
+    const weak = makeParsedTx({ confidence: 0.85, referenceNumber: undefined });
+    const previous = makeParsedTx({ id: 'older' });
+    jest.mocked(SmsDao.getUnlinkedParsedTransactions)
+      .mockResolvedValueOnce([weak])
+      .mockResolvedValueOnce([previous, weak]);
+    jest.mocked(NotificationLedgerService.collapseUnlinkedDuplicates).mockResolvedValueOnce([previous, weak]);
+    jest.mocked(NotificationLedgerService.getAutomaticPromptTransactions).mockResolvedValue([]);
+
+    await useSmsStore.getState().syncPendingTransactions({ autoPrompt: 'all' });
+    expect(useSmsStore.getState().promptTransactions).toEqual([]);
+    await useSmsStore.getState().syncPendingTransactions({ autoPrompt: [weak.id] });
+    expect(NotificationLedgerService.getAutomaticPromptTransactions).toHaveBeenLastCalledWith([weak]);
+    expect(useSmsStore.getState().promptTransactions).toEqual([]);
+    expect(NotificationLedgerService.importParsedTransactions).not.toHaveBeenCalled();
+
+    useSmsStore.getState().openTransactionPrompt();
+    expect(useSmsStore.getState().promptTransactions).toEqual([previous, weak]);
+  });
+
+  it.each(['approve', 'dismiss'])('does not %s hidden alerts in a mixed batch', async (action) => {
+    const confirmed = makeParsedTx();
+    const weak = makeParsedTx({ id: 'weak', confidence: 0.85, referenceNumber: undefined });
+    const both = [confirmed, weak];
+    jest.mocked(SmsDao.getUnlinkedParsedTransactions).mockResolvedValueOnce(both);
+    jest.mocked(NotificationLedgerService.collapseUnlinkedDuplicates).mockResolvedValueOnce(both);
+    jest.mocked(NotificationLedgerService.getAutomaticPromptTransactions).mockResolvedValueOnce([confirmed]);
+
+    await useSmsStore.getState().syncPendingTransactions({ autoPrompt: 'all' });
+    expect(useSmsStore.getState().promptTransactions).toEqual([confirmed]);
+    if (action === 'approve') {
+      jest.mocked(SmsDao.getUnlinkedParsedTransactions).mockResolvedValueOnce([weak]);
+      await useSmsStore.getState().importPendingTransactions([confirmed.id]);
+      expect(NotificationLedgerService.importParsedTransactions).toHaveBeenCalledWith([confirmed], expect.anything());
+      expect(SmsDao.markParsedTransactionsDenied).not.toHaveBeenCalled();
+    } else {
+      await useSmsStore.getState().dismissPendingTransactions();
+      expect(SmsDao.markParsedTransactionsDenied).toHaveBeenCalledWith([confirmed.id]);
+    }
+    expect(useSmsStore.getState().promptTransactions).toEqual([]);
+    expect(useSmsStore.getState().pendingTransactions).toEqual([weak]);
+  });
+
+  it('keeps the prompt closed if the duplicate check fails', async () => {
+    const pending = [makeParsedTx(), makeParsedTx({ id: 'second' })];
+    jest.mocked(SmsDao.getUnlinkedParsedTransactions).mockResolvedValueOnce(pending);
+    jest.mocked(NotificationLedgerService.collapseUnlinkedDuplicates)
+      .mockRejectedValueOnce(new Error('busy'));
+    await useSmsStore.getState().syncPendingTransactions({ autoPrompt: 'all' });
+    expect(NotificationLedgerService.getAutomaticPromptTransactions).not.toHaveBeenCalled();
+    expect(useSmsStore.getState().promptTransactions).toEqual([]);
+    expect(useSmsStore.getState().pendingTransactions).toEqual(pending);
+  });
+
+  it('keeps a new uncertain alert out of an open prompt when account lookup fails', async () => {
+    const first = makeParsedTx();
+    const later = makeParsedTx({ id: 'later' });
+    useSmsStore.setState({ pendingTransactions: [first], promptTransactions: [first] });
+    jest.mocked(SmsDao.getUnlinkedParsedTransactions).mockResolvedValueOnce([first, later]);
+    jest.mocked(NotificationLedgerService.collapseUnlinkedDuplicates).mockResolvedValueOnce([first, later]);
+    jest.mocked(NotificationLedgerService.getAutomaticPromptTransactions).mockRejectedValueOnce(new Error('busy'));
+    await useSmsStore.getState().syncPendingTransactions({ autoPrompt: [later.id] });
+    expect(useSmsStore.getState().promptTransactions).toEqual([first]);
+    expect(useSmsStore.getState().pendingTransactions).toEqual([first, later]);
   });
 
   it('importPendingTransactions enforces single-flight concurrency and avoids duplicate imports', async () => {
@@ -131,8 +200,8 @@ describe('useSmsStore & useNotificationStore batch sync', () => {
     const tx2 = makeParsedTx({ id: 'parsed-2' });
     useSmsStore.setState({
       pendingTransactions: [tx1, tx2],
-      isPromptVisible: true,
     });
+    useSmsStore.getState().openTransactionPrompt();
 
     let resolveImport: (() => void) | undefined;
     (NotificationLedgerService.importParsedTransactions as jest.Mock).mockImplementationOnce(
@@ -164,7 +233,7 @@ describe('useSmsStore & useNotificationStore batch sync', () => {
       accountOverrides: { 'parsed-1': 'acc-hdfc' },
     });
     expect(useSmsStore.getState().pendingTransactions).toEqual([]);
-    expect(useSmsStore.getState().isPromptVisible).toBe(false);
+    expect(useSmsStore.getState().promptTransactions).toEqual([]);
   });
 
   it('dismissPendingTransactions supports subset dismissal without closing modal for remaining rows', async () => {
@@ -172,19 +241,19 @@ describe('useSmsStore & useNotificationStore batch sync', () => {
     const tx2 = makeParsedTx({ id: 'parsed-2' });
     useSmsStore.setState({
       pendingTransactions: [tx1, tx2],
-      isPromptVisible: true,
     });
+    useSmsStore.getState().openTransactionPrompt();
 
     await useSmsStore.getState().dismissPendingTransactions(['parsed-1']);
 
     expect(SmsDao.markParsedTransactionsDenied).toHaveBeenCalledWith(['parsed-1']);
     expect(useSmsStore.getState().pendingTransactions).toEqual([tx2]);
-    expect(useSmsStore.getState().isPromptVisible).toBe(true);
+    expect(useSmsStore.getState().promptTransactions).toEqual([tx2]);
 
     await useSmsStore.getState().dismissPendingTransactions();
     expect(SmsDao.markParsedTransactionsDenied).toHaveBeenLastCalledWith(['parsed-2']);
     expect(useSmsStore.getState().pendingTransactions).toEqual([]);
-    expect(useSmsStore.getState().isPromptVisible).toBe(false);
+    expect(useSmsStore.getState().promptTransactions).toEqual([]);
   });
 
   it('drainAndProcessPending defers prompt sync across batch and opens prompt only for non-duplicate transactions', async () => {
@@ -227,6 +296,7 @@ describe('useSmsStore & useNotificationStore batch sync', () => {
 
     (SmsDao.getUnlinkedParsedTransactions as jest.Mock).mockResolvedValueOnce([gpayTx]);
 
+    jest.mocked(NotificationLedgerService.getAutomaticPromptTransactions).mockResolvedValueOnce([gpayTx]);
     const processed = await useNotificationStore.getState().drainAndProcessPending();
 
     expect(processed).toBe(2);
@@ -245,6 +315,7 @@ describe('useSmsStore & useNotificationStore batch sync', () => {
       'q-2',
     ]);
     expect(useSmsStore.getState().pendingTransactions).toEqual([gpayTx]);
-    expect(useSmsStore.getState().isPromptVisible).toBe(true);
+    expect(NotificationLedgerService.getAutomaticPromptTransactions).toHaveBeenCalledWith([gpayTx]);
+    expect(useSmsStore.getState().promptTransactions).toEqual([gpayTx]);
   });
 });

@@ -2,6 +2,7 @@ import { DeviceEventEmitter } from 'react-native';
 import { SmsDao } from '@/modules/sms/storage/smsDao';
 import type { ParsedTransaction } from '@/modules/sms/types';
 import { LINKED_SMS_BALANCE_SNAPSHOT_SQL } from '@/services/database/reconciliation-service';
+import { getAllAccounts as readAccounts } from '@/services/database/account-dao';
 import type { Account } from '@/types';
 import {
   NotificationLedgerService,
@@ -85,6 +86,34 @@ const makeParsedTx = (overrides: Partial<ParsedTransaction> = {}): ParsedTransac
 describe('NotificationLedgerService & resolveTargetAccountPreview', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it('prompts only for a referenced, clear payment with a unique exact account match', async () => {
+    const payment = makeParsedTx({ referenceNumber: '412345678901' });
+    const account = makeAccount({ institution: payment.bank });
+    jest.mocked(readAccounts).mockResolvedValueOnce([account]);
+    const uncertain: Partial<ParsedTransaction>[] = [
+      { confidence: 0.85 },
+      { referenceNumber: undefined },
+      { amount: 0 },
+      { merchant: 'Check' },
+      { merchant: '' },
+      { merchant: '9876543210@okicici' },
+      { accountMask: 'XXXX' },
+      { accountMask: '5678' },
+      { bank: 'Bank / UPI' },
+      { isDuplicate: true },
+      { transactionId: 'already-saved' },
+    ];
+    const result = await NotificationLedgerService.getAutomaticPromptTransactions([
+      payment,
+      ...uncertain.map((fields, i) => ({ ...payment, id: String(i), ...fields })),
+    ]);
+    expect(result).toEqual([payment]);
+    expect(readAccounts).toHaveBeenCalledTimes(1);
+
+    jest.mocked(readAccounts).mockResolvedValueOnce([account, { ...account, id: 'second' }]);
+    await expect(NotificationLedgerService.getAutomaticPromptTransactions([payment])).resolves.toEqual([]);
   });
 
   it('never matches an account from a different bank by lastFour digits alone', () => {

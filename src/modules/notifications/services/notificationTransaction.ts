@@ -2,6 +2,8 @@ import { isNotificationAction } from '@/utils/transaction-display';
 import type { ReviewReason, TransactionDirection } from '@/modules/sms/types';
 import type { RawNotificationPayload } from '../types';
 
+export const REFERENCED_PAYMENT_CONFIDENCE = 0.95;
+
 const AUTHENTICATION =
   /\b(?:otp|one[ -]time (?:code|password)|verification code|upi pin|login code|security code|do not share|never share)\b/i;
 const REQUEST =

@@ -29,6 +29,7 @@ import {
 import type { Account, AccountType } from '@/types';
 import { hasMeaningfulMerchant } from '@/utils/transaction-display';
 import { NotificationExtractor } from './notificationExtractor';
+import { REFERENCED_PAYMENT_CONFIDENCE } from './notificationTransaction';
 
 export type AccountResolutionReason =
   | 'manual_override'
@@ -332,6 +333,33 @@ export interface ImportNotificationsOptions {
 }
 
 export class NotificationLedgerService {
+  public static async getAutomaticPromptTransactions(
+    transactions: ParsedTransaction[]
+  ): Promise<ParsedTransaction[]> {
+    const candidates = transactions.filter(
+      (tx) =>
+        !tx.isDuplicate &&
+        !tx.duplicateOf &&
+        !tx.transactionId &&
+        tx.confidence >= REFERENCED_PAYMENT_CONFIDENCE &&
+        tx.confidence <= 1 &&
+        Boolean(tx.referenceNumber?.trim()) &&
+        (tx.type === 'DEBIT' || tx.type === 'CREDIT') &&
+        Number.isFinite(tx.amount) &&
+        tx.amount > 0 &&
+        Number.isFinite(tx.timestamp) &&
+        tx.timestamp > 0 &&
+        !isWeakMerchantLabel(tx)
+    );
+    if (!candidates.length) return [];
+
+    const accounts = await getAllAccounts();
+    return candidates.filter((tx) => {
+      const match = resolveTargetAccountPreview(tx, accounts);
+      return match.reason === 'exact_bank_and_mask' && !match.requiresSelection;
+    });
+  }
+
   /**
    * Import verified/confirmed notification transactions into the Clarity ledger.
    */

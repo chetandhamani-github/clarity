@@ -64,8 +64,7 @@ jest.mock('@/store/useSmsStore', () => {
   const { create } = require('zustand');
   return {
     useSmsStore: create(() => ({
-      pendingTransactions: [] as ParsedTransaction[],
-      isPromptVisible: false,
+      promptTransactions: [] as ParsedTransaction[],
       importPendingTransactions: mockImportPending,
       dismissPendingTransactions: mockDismissPending,
     })),
@@ -94,8 +93,7 @@ describe('SmsTransactionPromptModal', () => {
     mockImportPending.mockResolvedValue(1);
     mockDismissPending.mockResolvedValue(undefined);
     useSmsStore.setState({
-      pendingTransactions: [],
-      isPromptVisible: true,
+      promptTransactions: [],
       importPendingTransactions: mockImportPending,
       dismissPendingTransactions: mockDismissPending,
     });
@@ -108,7 +106,7 @@ describe('SmsTransactionPromptModal', () => {
 
     mockImportPending.mockResolvedValueOnce(2);
 
-    useSmsStore.setState({ pendingTransactions: [tx1, tx2] });
+    useSmsStore.setState({ promptTransactions: [tx1, tx2] });
     const onDismiss = jest.fn();
 
     await render(<SmsTransactionPromptModal visible={true} onDismiss={onDismiss} />);
@@ -121,7 +119,7 @@ describe('SmsTransactionPromptModal', () => {
 
     // New transaction tx-3 arrives while modal is open
     await act(async () => {
-      useSmsStore.setState({ pendingTransactions: [tx1, tx2, tx3] });
+      useSmsStore.setState({ promptTransactions: [tx1, tx2, tx3] });
     });
 
     // tx-1 stays unchecked, tx-2 stays checked, tx-3 auto-checked -> 2 selected
@@ -144,7 +142,7 @@ describe('SmsTransactionPromptModal', () => {
         })
     );
 
-    useSmsStore.setState({ pendingTransactions: [tx1] });
+    useSmsStore.setState({ promptTransactions: [tx1] });
     const onDismiss = jest.fn();
 
     await render(<SmsTransactionPromptModal visible={true} onDismiss={onDismiss} />);
@@ -170,7 +168,7 @@ describe('SmsTransactionPromptModal', () => {
 
   it('asks for the account on an ambiguous alert and hides Check as a merchant', async () => {
     const tx = makeParsedTx({ merchant: 'Check', bank: 'Bank / UPI', accountMask: 'XXXX' });
-    useSmsStore.setState({ pendingTransactions: [tx] });
+    useSmsStore.setState({ promptTransactions: [tx] });
     await render(<SmsTransactionPromptModal visible={true} onDismiss={jest.fn()} />);
     expect(screen.queryByText('Check')).toBeNull();
     expect(screen.getByText('Food & Dining')).toBeTruthy();

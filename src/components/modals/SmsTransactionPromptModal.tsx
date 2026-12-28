@@ -38,7 +38,7 @@ export function SmsTransactionPromptModal({ visible, onDismiss }: Props) {
 
   const { accounts } = useAccounts();
   const hideBalances = useAppStore((state) => state.hideBalances);
-  const pendingTransactions = useSmsStore((state) => state.pendingTransactions);
+  const pendingTransactions = useSmsStore((state) => state.promptTransactions);
   const importPendingTransactions = useSmsStore((state) => state.importPendingTransactions);
   const dismissPendingTransactions = useSmsStore((state) => state.dismissPendingTransactions);
 
