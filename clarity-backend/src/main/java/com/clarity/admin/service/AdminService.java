@@ -36,5 +36,7 @@ public interface AdminService {
 
     Page<Device> getDevices(int page, int size);
 
+    Page<Device> getDevices(int page, int size, String search);
+
     Device updateDeviceStatus(String installationId, UpdateDeviceStatusRequest request);
 }

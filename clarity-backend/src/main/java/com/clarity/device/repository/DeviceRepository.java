@@ -5,6 +5,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
@@ -26,6 +27,19 @@ public interface DeviceRepository extends JpaRepository<Device, UUID> {
     boolean existsByInstallationId(String installationId);
 
     Page<Device> findAllByOrderByLastSeenDesc(Pageable pageable);
+
+    @Query("""
+            SELECT d FROM Device d
+            WHERE LOWER(COALESCE(d.deviceName, '')) LIKE :pattern ESCAPE '\\'
+               OR LOWER(COALESCE(d.deviceModel, '')) LIKE :pattern ESCAPE '\\'
+               OR LOWER(COALESCE(d.platform, '')) LIKE :pattern ESCAPE '\\'
+               OR LOWER(d.installationId) LIKE :pattern ESCAPE '\\'
+               OR LOWER(COALESCE(d.deviceKey, '')) LIKE :pattern ESCAPE '\\'
+               OR LOWER(COALESCE(d.anonymousUserId, '')) LIKE :pattern ESCAPE '\\'
+               OR LOWER(COALESCE(CAST(d.userId AS string), '')) LIKE :pattern ESCAPE '\\'
+            ORDER BY d.lastSeen DESC
+            """)
+    Page<Device> searchDevices(@Param("pattern") String pattern, Pageable pageable);
 
     long countByLastSeenAfter(Instant timestamp);
 

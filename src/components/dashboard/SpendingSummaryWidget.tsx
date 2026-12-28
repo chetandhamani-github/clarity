@@ -194,13 +194,14 @@ export function SpendingSummaryWidget({
   return (
     <View style={styles.sectionContainer}>
       <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>Spending Summary</Text>
+        <Text style={styles.sectionTitle} numberOfLines={1}>Spending Summary</Text>
         <TouchableOpacity
+          style={styles.insightsButton}
           onPress={() => router.navigate('/analytics')}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           activeOpacity={0.7}
         >
-          <Text style={styles.insightsLink}>INSIGHTS →</Text>
+          <Text style={styles.insightsLink} numberOfLines={1}>INSIGHTS →</Text>
         </TouchableOpacity>
       </View>
 
@@ -423,16 +424,24 @@ const getStyles = (colors: ThemeColors) => {
       flexDirection: 'row',
       justifyContent: 'space-between',
       alignItems: 'center',
+      gap: 12,
       marginBottom: 16,
     },
     sectionTitle: {
       ...typography.headlineSm,
       color: colors.onSurface,
+      flexShrink: 1,
+    },
+    insightsButton: {
+      flexShrink: 0,
+      paddingVertical: 4,
+      paddingLeft: 4,
     },
     insightsLink: {
       ...typography.labelMd,
       color: colors.primary,
       fontWeight: '700',
+      flexShrink: 0,
     },
     card: {
       backgroundColor: colors.surfaceContainerLowest,

@@ -1,8 +1,10 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { adminApi, ApiError } from '@/lib/api';
 import type { Device, DeviceStatus } from '@/lib/types';
+
+const PAGE_SIZE = 25;
 
 interface DevicesTabProps {
   refreshToken: number;
@@ -12,17 +14,31 @@ interface DevicesTabProps {
 
 export function DevicesTab({ refreshToken, onUnauthorized, onNotify }: DevicesTabProps) {
   const [devices, setDevices] = useState<Device[]>([]);
+  const [page, setPage] = useState(0);
+  const [totalElements, setTotalElements] = useState(0);
+  const [totalPages, setTotalPages] = useState(0);
   const [loading, setLoading] = useState(true);
   const [localReload, setLocalReload] = useState(0);
-  const [search, setSearch] = useState('');
+  const [searchInput, setSearchInput] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearchQuery(searchInput.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
 
   useEffect(() => {
     let active = true;
     async function load() {
       setLoading(true);
       try {
-        const page = await adminApi.getDevices(0, 50);
-        if (active) setDevices(page.content);
+        const res = await adminApi.getDevices(page, PAGE_SIZE, searchQuery);
+        if (!active) return;
+        setDevices(res.content);
+        setTotalElements(res.totalElements);
+        setTotalPages(res.totalPages);
       } catch (err) {
         if (!active) return;
         if (err instanceof ApiError && err.status === 401) {
@@ -38,22 +54,7 @@ export function DevicesTab({ refreshToken, onUnauthorized, onNotify }: DevicesTa
     return () => {
       active = false;
     };
-  }, [refreshToken, localReload, onNotify, onUnauthorized]);
-
-  const filteredDevices = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return devices;
-    return devices.filter(
-      (d) =>
-        d.deviceName?.toLowerCase().includes(q) ||
-        d.deviceModel?.toLowerCase().includes(q) ||
-        d.platform?.toLowerCase().includes(q) ||
-        d.installationId.toLowerCase().includes(q) ||
-        d.deviceKey?.toLowerCase().includes(q) ||
-        d.anonymousUserId?.toLowerCase().includes(q) ||
-        d.userId?.toLowerCase().includes(q),
-    );
-  }, [devices, search]);
+  }, [page, searchQuery, refreshToken, localReload, onNotify, onUnauthorized]);
 
   async function handleStatusChange(installationId: string, status: DeviceStatus) {
     try {
@@ -69,6 +70,9 @@ export function DevicesTab({ refreshToken, onUnauthorized, onNotify }: DevicesTa
     }
   }
 
+  const startIndex = totalElements === 0 ? 0 : page * PAGE_SIZE + 1;
+  const endIndex = totalElements === 0 ? 0 : Math.min(totalElements, page * PAGE_SIZE + devices.length);
+
   return (
     <section className="space-y-6">
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
@@ -80,8 +84,11 @@ export function DevicesTab({ refreshToken, onUnauthorized, onNotify }: DevicesTa
         </div>
         <input
           type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          value={searchInput}
+          onChange={(e) => {
+            setSearchInput(e.target.value);
+            setPage(0);
+          }}
           placeholder="Search platform, model, or ID..."
           className="w-full rounded-xl border border-border bg-surface px-3.5 py-2 text-xs text-foreground placeholder:text-muted/60 focus:border-primary focus:outline-none sm:w-64"
         />
@@ -108,14 +115,14 @@ export function DevicesTab({ refreshToken, onUnauthorized, onNotify }: DevicesTa
                   Loading devices...
                 </td>
               </tr>
-            ) : filteredDevices.length === 0 ? (
+            ) : devices.length === 0 ? (
               <tr>
                 <td colSpan={8} className="p-6 text-center text-muted">
-                  No registered devices found
+                  {searchQuery ? `No devices matching "${searchQuery}"` : 'No registered devices found'}
                 </td>
               </tr>
             ) : (
-              filteredDevices.map((d) => {
+              devices.map((d) => {
                 const statusClasses =
                   d.status === 'BLOCKED'
                     ? 'border-danger/30 bg-danger-container text-danger'
@@ -198,6 +205,35 @@ export function DevicesTab({ refreshToken, onUnauthorized, onNotify }: DevicesTa
             )}
           </tbody>
         </table>
+
+        <div className="flex flex-col items-center justify-between gap-3 border-t border-border px-4 py-3 text-xs text-muted sm:flex-row">
+          <span>
+            {totalElements === 0
+              ? '0 devices'
+              : `Showing ${startIndex}–${endIndex} of ${totalElements.toLocaleString()} devices`}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={loading || page <= 0}
+              onClick={() => setPage((prev) => Math.max(0, prev - 1))}
+              className="rounded-lg border border-border bg-surface-variant px-3 py-1.5 text-xs text-foreground hover:bg-border disabled:opacity-40 cursor-pointer"
+            >
+              Previous
+            </button>
+            <span className="px-2 tabular-nums">
+              Page {totalPages === 0 ? 0 : page + 1} / {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={loading || page + 1 >= totalPages}
+              onClick={() => setPage((prev) => prev + 1)}
+              className="rounded-lg border border-border bg-surface-variant px-3 py-1.5 text-xs text-foreground hover:bg-border disabled:opacity-40 cursor-pointer"
+            >
+              Next
+            </button>
+          </div>
+        </div>
       </div>
     </section>
   );

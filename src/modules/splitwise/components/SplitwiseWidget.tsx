@@ -67,7 +67,7 @@ export function SplitwiseWidget() {
       {/* Widget Header */}
       <View style={styles.header}>
         <View style={styles.headerTitleRow}>
-          <Text style={[styles.title, { color: colors.onSurface }]}>Receivables & Payables</Text>
+          <Text style={[styles.title, { color: colors.onSurface }]} numberOfLines={1}>Receivables &amp; Payables</Text>
           {summary.activePeopleCount > 0 && (
             <View style={[styles.countBadge, { backgroundColor: colors.primaryContainer }]}>
               <Text style={[styles.countBadgeText, { color: colors.onPrimaryContainer }]} numberOfLines={1}>
@@ -81,7 +81,7 @@ export function SplitwiseWidget() {
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           style={styles.viewAllButton}
         >
-          <Text style={[styles.viewAllText, { color: colors.primary }]}>VIEW ALL</Text>
+          <Text style={[styles.viewAllText, { color: colors.primary }]} numberOfLines={1}>VIEW ALL</Text>
         </TouchableOpacity>
       </View>
 
@@ -249,15 +249,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
     marginBottom: 12,
   },
   headerTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    flex: 1,
+    flexShrink: 1,
   },
   title: {
     ...typography.headlineSm,
+    flexShrink: 1,
   },
   countBadge: {
     paddingHorizontal: 8,

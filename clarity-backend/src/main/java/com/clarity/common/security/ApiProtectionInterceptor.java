@@ -36,6 +36,7 @@ public class ApiProtectionInterceptor implements HandlerInterceptor {
     private static final int ADMIN_LIMIT_PER_MIN = 30;
     private static final int ADMIN_LOGIN_LIMIT_PER_MIN = 10;
     private static final int DEVICE_LIMIT_PER_MIN = 30;
+    private static final int DEVICE_IP_LIMIT_PER_MIN = 120;
     private static final int MAX_BUCKET_ENTRIES = 10_000;
     private static final Pattern INSTALLATION_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{8,128}$");
     private static final Pattern DEVICE_KEY_PATTERN = Pattern.compile("^[A-Za-z0-9._:-]{16,128}$");
@@ -129,12 +130,16 @@ public class ApiProtectionInterceptor implements HandlerInterceptor {
             return true;
         }
 
-        String clientKey = ("admin".equals(group) || "admin_login".equals(group) || "devices".equals(group))
+        String effectiveInstallId = installationId != null
+                ? installationId
+                : ("devices".equals(group) ? extractDeviceStatusInstallId(path) : null);
+
+        String clientKey = ("admin".equals(group) || "admin_login".equals(group))
                 ? "ip:" + resolveClientIp(request)
                 : isValidDeviceKey(deviceKey)
                         ? "dev:" + deviceKey
-                        : (installationId != null
-                                ? "inst:" + installationId
+                        : (effectiveInstallId != null
+                                ? "inst:" + effectiveInstallId
                                 : (authHeader != null ? "auth:" + sha256Prefix(authHeader) : "ip:" + resolveClientIp(request)));
 
         if (!allowRequest(group + ":" + clientKey, limit)) {
@@ -142,11 +147,17 @@ public class ApiProtectionInterceptor implements HandlerInterceptor {
             throw new ApiException("Too many requests. Please wait a moment and try again.", HttpStatus.TOO_MANY_REQUESTS);
         }
 
-        if ("ai".equals(group) && installationId != null) {
+        if ("ai".equals(group) && effectiveInstallId != null) {
             String ipKey = "ai:ip:" + resolveClientIp(request);
             if (!allowRequest(ipKey, AI_IP_LIMIT_PER_MIN)) {
                 response.setHeader("Retry-After", "60");
                 throw new ApiException("Too many AI requests from this network. Please wait a moment.", HttpStatus.TOO_MANY_REQUESTS);
+            }
+        } else if ("devices".equals(group) && !clientKey.startsWith("ip:")) {
+            String ipKey = "devices:ip:" + resolveClientIp(request);
+            if (!allowRequest(ipKey, DEVICE_IP_LIMIT_PER_MIN)) {
+                response.setHeader("Retry-After", "60");
+                throw new ApiException("Too many device requests from this network. Please wait a moment.", HttpStatus.TOO_MANY_REQUESTS);
             }
         }
 
@@ -245,6 +256,16 @@ public class ApiProtectionInterceptor implements HandlerInterceptor {
             }
         }
         return false;
+    }
+
+    private static String extractDeviceStatusInstallId(String path) {
+        String prefix = "/api/v1/devices/";
+        String suffix = "/status";
+        if (!path.startsWith(prefix) || !path.endsWith(suffix)) {
+            return null;
+        }
+        String id = path.substring(prefix.length(), path.length() - suffix.length());
+        return isValidInstallationId(id) ? id : null;
     }
 
     private static boolean isValidInstallationId(String installationId) {

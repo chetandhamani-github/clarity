@@ -58,10 +58,11 @@ export function UpcomingRemindersWidget() {
             <MaterialIcons name="add-alarm" size={20} color={colors.primary} />
           </TouchableOpacity>
           <TouchableOpacity
+            style={styles.viewAllButton}
             onPress={() => router.navigate('/(app)/reminders')}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           >
-            <Text style={[styles.viewAll, { color: colors.primary }]}>VIEW ALL</Text>
+            <Text style={[styles.viewAll, { color: colors.primary }]} numberOfLines={1}>VIEW ALL</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -159,22 +160,27 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
     marginBottom: 10,
   },
   headerLeft: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    flex: 1,
+    flexShrink: 1,
   },
   title: {
     ...typography.headlineSm,
     fontFamily: fontFamilies.bold,
     fontSize: 17,
+    flexShrink: 1,
   },
   badge: {
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: 10,
+    flexShrink: 0,
   },
   badgeText: {
     ...typography.labelMd,
@@ -185,10 +191,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
+    flexShrink: 0,
+  },
+  viewAllButton: {
+    paddingVertical: 4,
+    paddingHorizontal: 2,
+    flexShrink: 0,
   },
   viewAll: {
     ...typography.labelMd,
     fontFamily: fontFamilies.bold,
+    flexShrink: 0,
   },
   card: {
     borderRadius: radius.lg,

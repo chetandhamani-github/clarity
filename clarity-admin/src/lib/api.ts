@@ -118,8 +118,17 @@ export const adminApi = {
       method: 'DELETE',
     }),
 
-  getDevices: (page = 0, size = 50) =>
-    request<PageResponse<Device>>(`/devices?page=${page}&size=${size}`),
+  getDevices: (page = 0, size = 25, search = '') => {
+    const params = new URLSearchParams({
+      page: String(page),
+      size: String(size),
+    });
+    const trimmed = search.trim();
+    if (trimmed) {
+      params.set('search', trimmed);
+    }
+    return request<PageResponse<Device>>(`/devices?${params.toString()}`);
+  },
 
   updateDeviceStatus: (installationId: string, status: DeviceStatus) =>
     request<Device>(`/devices/${encodeURIComponent(installationId)}/status`, {

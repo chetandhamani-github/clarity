@@ -252,9 +252,9 @@ export default function DebtPayoffScreen() {
             {/* PAYOFF ORDER & TIMELINE */}
             <View style={styles.payoffSection}>
               <View style={styles.sectionHeaderRow}>
-                <View style={styles.rowCenterGap6}>
+                <View style={styles.sectionTitleRow}>
                   <MaterialIcons name="format-list-numbered" size={18} color={colors.primary} />
-                  <Text style={styles.sectionTitle}>
+                  <Text style={styles.sectionTitle} numberOfLines={1}>
                     {strategy === 'avalanche' ? 'Avalanche Payoff Order' : 'Snowball Payoff Order'}
                   </Text>
                 </View>
@@ -397,6 +397,13 @@ const getStyles = (colors: ThemeColors) => {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 6,
+    },
+    sectionTitleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      flex: 1,
+      flexShrink: 1,
     },
     debtNameCol: {
       flex: 1,
@@ -618,6 +625,7 @@ const getStyles = (colors: ThemeColors) => {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
+      gap: 8,
       marginBottom: 10,
     },
     sectionTitle: {
@@ -625,11 +633,13 @@ const getStyles = (colors: ThemeColors) => {
       fontFamily: 'Manrope_700Bold',
       fontSize: 13,
       color: colors.onSurface,
+      flexShrink: 1,
     },
     debtCountText: {
       ...typography.bodyMd,
       fontSize: 11,
       color: colors.onSurfaceVariant,
+      flexShrink: 0,
     },
     debtList: {
       gap: 10,

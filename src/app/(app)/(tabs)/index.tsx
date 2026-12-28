@@ -622,13 +622,13 @@ export default function DashboardScreen() {
               {/* Recent Activity */}
               <View style={styles.sectionContainer}>
                 <View style={styles.recentActivityHeader}>
-                  <Text style={styles.recentActivityTitle}>Recent Activity</Text>
+                  <Text style={styles.recentActivityTitle} numberOfLines={1}>Recent Activity</Text>
                   <TouchableOpacity
                     style={styles.viewAllButton}
                     onPress={() => router.navigate('/transactions')}
                     hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                   >
-                    <Text style={styles.viewAllText}>VIEW ALL</Text>
+                    <Text style={styles.viewAllText} numberOfLines={1}>VIEW ALL</Text>
                   </TouchableOpacity>
                 </View>
 
@@ -1058,21 +1058,25 @@ const getStyles = (colors: ThemeColors) => {
       flexDirection: 'row',
       justifyContent: 'space-between',
       alignItems: 'center',
+      gap: 12,
       marginBottom: 16,
     },
     recentActivityTitle: {
       ...typography.headlineSm,
       color: colors.onSurface,
       marginBottom: 0,
+      flexShrink: 1,
     },
     viewAllButton: {
       paddingVertical: 4,
       paddingHorizontal: 4,
+      flexShrink: 0,
     },
     viewAllText: {
       ...typography.labelMd,
       color: colors.primary,
       fontWeight: '700',
+      flexShrink: 0,
     },
     activityCard: {
       backgroundColor: colors.surfaceContainerLowest,

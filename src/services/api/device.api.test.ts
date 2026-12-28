@@ -62,7 +62,14 @@ describe('device.api version comparison', () => {
         installationId: 'install-uuid-1234',
         deviceKey: 'a'.repeat(64),
         anonymousUserId: 'anon-uuid-5678',
-      })
+      }),
+      {
+        headers: {
+          'X-Installation-Id': 'install-uuid-1234',
+          'X-Device-Key': 'a'.repeat(64),
+        },
+        timeoutMs: 25000,
+      }
     );
     expect(response?.installCount).toBe(2);
   });

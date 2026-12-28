@@ -107,8 +107,9 @@ public class AdminController {
     @Operation(summary = "Get paginated list of registered devices")
     public ResponseEntity<Page<Device>> getDevices(
             @Parameter(description = "Page number (0-indexed)") @RequestParam(defaultValue = "0") int page,
-            @Parameter(description = "Page size") @RequestParam(defaultValue = "50") int size) {
-        return ResponseEntity.ok(adminService.getDevices(page, size));
+            @Parameter(description = "Page size") @RequestParam(defaultValue = "50") int size,
+            @Parameter(description = "Optional search filter") @RequestParam(required = false) String search) {
+        return ResponseEntity.ok(adminService.getDevices(page, size, search));
     }
 
     @PutMapping("/devices/{installationId}/status")

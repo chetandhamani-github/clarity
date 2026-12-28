@@ -468,7 +468,7 @@ export const TransactionsCalendarCard = React.memo(function CalendarCard({
             }}
             activeOpacity={0.75}
           >
-            <Text style={styles.allMonthText}>All Month</Text>
+            <Text style={styles.allMonthText} numberOfLines={1}>All Month</Text>
           </TouchableOpacity>
         </View>
       ) : (
@@ -684,12 +684,14 @@ const getStyles = (colors: ThemeColors) => {
       paddingHorizontal: 10,
       paddingVertical: 5,
       borderRadius: radius.full,
+      flexShrink: 0,
     },
     allMonthText: {
       ...typography.labelMd,
       fontSize: 11,
       fontFamily: 'Manrope_700Bold',
       color: colors.onPrimaryContainer,
+      flexShrink: 0,
     },
     hintBar: {
       flexDirection: 'row',

@@ -22,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 @Slf4j
@@ -179,8 +180,24 @@ public class AdminServiceImpl implements AdminService {
     @Override
     @Transactional(readOnly = true)
     public Page<Device> getDevices(int page, int size) {
+        return getDevices(page, size, null);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<Device> getDevices(int page, int size, String search) {
+        int safePage = Math.max(0, page);
         int safeSize = Math.min(100, Math.max(1, size));
-        return deviceRepository.findAllByOrderByLastSeenDesc(PageRequest.of(Math.max(0, page), safeSize));
+        PageRequest pageRequest = PageRequest.of(safePage, safeSize);
+        if (search == null || search.trim().isEmpty()) {
+            return deviceRepository.findAllByOrderByLastSeenDesc(pageRequest);
+        }
+        String escaped = search.trim()
+                .toLowerCase(Locale.ROOT)
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_");
+        return deviceRepository.searchDevices("%" + escaped + "%", pageRequest);
     }
 
     @Override

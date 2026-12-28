@@ -483,7 +483,7 @@ export default function CategoryDetailsScreen() {
                   },
                 ]}
               >
-                <Text style={[styles.statusPillText, { color: statusColor }]}>
+                <Text style={[styles.statusPillText, { color: statusColor }]} numberOfLines={1}>
                   {isExceeded
                     ? `+${formatCurrencyPrivacy(spent - limit, false, hideBalances)} over`
                     : `${formatCurrencyPrivacy(limit - spent, false, hideBalances)} left`}
@@ -574,7 +574,7 @@ export default function CategoryDetailsScreen() {
             activeOpacity={0.75}
           >
             <MaterialIcons name="tune" size={18} color={colors.onSurface} />
-            <Text style={styles.secondaryActionText}>
+            <Text style={styles.secondaryActionText} numberOfLines={1}>
               {hasLimit ? 'Edit Cap' : 'Set Cap'}
             </Text>
           </TouchableOpacity>
@@ -584,7 +584,7 @@ export default function CategoryDetailsScreen() {
             activeOpacity={0.8}
           >
             <MaterialIcons name="add" size={18} color={colors.onPrimary} />
-            <Text style={styles.primaryActionText}>Add Expense</Text>
+            <Text style={styles.primaryActionText} numberOfLines={1}>Add Expense</Text>
           </TouchableOpacity>
         </View>
 
@@ -640,9 +640,13 @@ export default function CategoryDetailsScreen() {
             {/* Category Transactions */}
             <View style={styles.sectionCard}>
               <View style={styles.sectionHeader}>
-                <Text style={styles.sectionTitle}>Transactions</Text>
-                <TouchableOpacity onPress={handleOpenActivity}>
-                  <Text style={styles.sectionLink}>View in Activity</Text>
+                <Text style={styles.sectionTitle} numberOfLines={1}>Transactions</Text>
+                <TouchableOpacity
+                  style={styles.sectionLinkBtn}
+                  onPress={handleOpenActivity}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                >
+                  <Text style={styles.sectionLink} numberOfLines={1}>View in Activity</Text>
                 </TouchableOpacity>
               </View>
 
@@ -843,9 +847,11 @@ const getStyles = (colors: ThemeColors) => {
       paddingVertical: 4,
       borderRadius: 12,
       borderWidth: 1,
+      flexShrink: 0,
     },
     statusPillText: {
       ...typography.labelSm,
+      flexShrink: 0,
     },
     heroAmountRow: {
       flexDirection: 'row',
@@ -856,11 +862,13 @@ const getStyles = (colors: ThemeColors) => {
       ...typography.dataLg,
       fontFamily: typography.fontFamilies.bold,
       color: colors.onSurface,
+      flexShrink: 1,
     },
     heroCapText: {
       ...typography.bodyLg,
       fontFamily: typography.fontFamilies.medium,
       color: colors.onSurfaceVariant,
+      flexShrink: 0,
     },
     heroProgressWrap: {
       gap: 6,
@@ -918,6 +926,7 @@ const getStyles = (colors: ThemeColors) => {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
+      paddingHorizontal: 10,
       gap: 6,
     },
     secondaryActionText: {
@@ -925,6 +934,7 @@ const getStyles = (colors: ThemeColors) => {
       fontFamily: typography.fontFamilies.bold,
       fontSize: 13,
       color: colors.onSurface,
+      flexShrink: 0,
     },
     primaryActionBtn: {
       flex: 1,
@@ -934,6 +944,7 @@ const getStyles = (colors: ThemeColors) => {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
+      paddingHorizontal: 10,
       gap: 6,
     },
     primaryActionText: {
@@ -941,6 +952,7 @@ const getStyles = (colors: ThemeColors) => {
       fontFamily: typography.fontFamilies.bold,
       fontSize: 13,
       color: colors.onPrimary,
+      flexShrink: 0,
     },
     loaderWrap: {
       paddingVertical: 32,
@@ -958,19 +970,32 @@ const getStyles = (colors: ThemeColors) => {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
+      gap: 12,
     },
     sectionTitle: {
       ...typography.bodyLg,
       fontFamily: typography.fontFamilies.semiBold,
       color: colors.onSurface,
+      flex: 1,
+      flexShrink: 1,
     },
     sectionMeta: {
       ...typography.labelSm,
       color: colors.onSurfaceVariant,
+      flexShrink: 0,
+    },
+    sectionLinkBtn: {
+      flexShrink: 0,
+      paddingVertical: 4,
+      paddingLeft: 4,
     },
     sectionLink: {
       ...typography.labelMd,
+      fontSize: 13,
+      lineHeight: 18,
+      fontFamily: typography.fontFamilies.semiBold,
       color: colors.primary,
+      flexShrink: 0,
     },
     merchantList: {
       gap: 12,
@@ -1041,6 +1066,8 @@ const getStyles = (colors: ThemeColors) => {
     },
     emptyCtaText: {
       ...typography.labelMd,
+      fontSize: 13,
+      lineHeight: 18,
       color: colors.onPrimaryContainer,
     },
     txList: {

@@ -610,7 +610,7 @@ export default function PlanScreen({ showBack = false }: PlanScreenProps = {}) {
 
             <View style={styles.forecastMetricsRow}>
               <View style={styles.forecastMetricItem}>
-                <Text style={styles.forecastMetricLabel} numberOfLines={1} adjustsFontSizeToFit>
+                <Text style={styles.forecastMetricLabel} numberOfLines={1}>
                   Daily Burn
                 </Text>
                 <Text style={styles.forecastMetricValue} numberOfLines={1} adjustsFontSizeToFit>
@@ -619,7 +619,7 @@ export default function PlanScreen({ showBack = false }: PlanScreenProps = {}) {
               </View>
               <View style={styles.forecastMetricDivider} />
               <View style={styles.forecastMetricItem}>
-                <Text style={styles.forecastMetricLabel} numberOfLines={1} adjustsFontSizeToFit>
+                <Text style={styles.forecastMetricLabel} numberOfLines={1}>
                   Safe Today
                 </Text>
                 <Text
@@ -632,7 +632,7 @@ export default function PlanScreen({ showBack = false }: PlanScreenProps = {}) {
               </View>
               <View style={styles.forecastMetricDivider} />
               <View style={styles.forecastMetricItem}>
-                <Text style={styles.forecastMetricLabel} numberOfLines={1} adjustsFontSizeToFit>
+                <Text style={styles.forecastMetricLabel} numberOfLines={1}>
                   Unpaid Bills
                 </Text>
                 <Text style={styles.forecastMetricValue} numberOfLines={1} adjustsFontSizeToFit>

@@ -218,13 +218,13 @@ export function ReorderableBankAccounts({
     <View style={styles.sectionContainer}>
       {/* Section Header */}
       <View style={styles.headerRow}>
-        <Text style={styles.sectionTitle}>Bank Accounts</Text>
+        <Text style={styles.sectionTitle} numberOfLines={1}>Bank Accounts</Text>
         <TouchableOpacity
           style={styles.viewAllButton}
           onPress={onViewAll}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
         >
-          <Text style={styles.viewAllText}>VIEW ALL</Text>
+          <Text style={styles.viewAllText} numberOfLines={1}>VIEW ALL</Text>
         </TouchableOpacity>
       </View>
 
@@ -387,20 +387,24 @@ const getStyles = (colors: ThemeColors) => {
       flexDirection: 'row',
       justifyContent: 'space-between',
       alignItems: 'center',
+      gap: 12,
     },
     sectionTitle: {
       ...typography.headlineSm,
       color: colors.onSurface,
+      flexShrink: 1,
     },
     viewAllButton: {
       paddingVertical: 4,
       paddingHorizontal: 8,
+      flexShrink: 0,
     },
     viewAllText: {
       ...typography.labelMd,
       color: colors.primary,
       fontFamily: 'Manrope_700Bold',
       letterSpacing: Platform.OS === 'ios' ? 0.5 : 0,
+      flexShrink: 0,
     },
     scrollContent: {
       paddingVertical: 2,

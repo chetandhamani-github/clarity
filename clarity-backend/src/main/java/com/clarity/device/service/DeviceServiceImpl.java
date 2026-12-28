@@ -176,15 +176,21 @@ public class DeviceServiceImpl implements DeviceService {
         String normalizedDeviceKey = trimToNull(deviceKey);
 
         log.debug("Fetching device status for installationId={}", normalizedInstallId);
-        Optional<Device> deviceOpt = normalizedInstallId != null
+        Optional<Device> byKey = normalizedDeviceKey != null
+                ? deviceRepository.findByDeviceKey(normalizedDeviceKey)
+                : Optional.empty();
+        Optional<Device> byInstall = normalizedInstallId != null
                 ? deviceRepository.findByInstallationId(normalizedInstallId)
                 : Optional.empty();
 
-        if (deviceOpt.isEmpty() && normalizedDeviceKey != null) {
-            deviceOpt = deviceRepository.findByDeviceKey(normalizedDeviceKey);
+        if (byKey.isPresent() && byInstall.isPresent()) {
+            DeviceStatus effectiveStatus = mergeStatus(byKey.get().getStatus(), byInstall.get().getStatus());
+            return DeviceStatusResponse.builder()
+                    .status(effectiveStatus)
+                    .build();
         }
 
-        Device device = deviceOpt.orElseThrow(
+        Device device = byKey.or(() -> byInstall).orElseThrow(
                 () -> new ResourceNotFoundException("Device", "installationId", installationId));
 
         return DeviceStatusResponse.builder()

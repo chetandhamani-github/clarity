@@ -15,9 +15,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.context.annotation.Import;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.util.List;
 import java.util.UUID;
 
 import static org.mockito.Mockito.when;
@@ -110,5 +112,20 @@ class AdminControllerTest {
                         .header("Authorization", "Bearer bad-token"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.status").value(401));
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/admin/devices forwards page, size, and search parameters")
+    void shouldForwardDeviceSearchParams() throws Exception {
+        when(adminAuthService.authenticateSession("valid-token")).thenReturn(sampleAdmin());
+        when(adminService.getDevices(1, 25, "pixel")).thenReturn(new PageImpl<>(List.of()));
+
+        mockMvc.perform(get("/api/v1/admin/devices")
+                        .param("page", "1")
+                        .param("size", "25")
+                        .param("search", "pixel")
+                        .header("Authorization", "Bearer valid-token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").isArray());
     }
 }

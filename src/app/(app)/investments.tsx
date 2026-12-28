@@ -315,9 +315,9 @@ export default function InvestmentsScreen() {
             {calendar.length > 0 && (
               <View style={styles.calendarSection}>
                 <View style={styles.sectionHeader}>
-                  <View style={styles.rowCenterGap6}>
+                  <View style={styles.sectionTitleRow}>
                     <MaterialIcons name="event-note" size={18} color={colors.primary} />
-                    <Text style={styles.sectionTitle}>Maturity & SIP Horizon</Text>
+                    <Text style={styles.sectionTitle} numberOfLines={1}>Maturity &amp; SIP Horizon</Text>
                   </View>
                   <Text style={styles.calendarCount}>{calendar.length} upcoming</Text>
                 </View>
@@ -615,6 +615,13 @@ const getStyles = (colors: ThemeColors) => {
       alignItems: 'center',
       gap: 6,
     },
+    sectionTitleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      flex: 1,
+      flexShrink: 1,
+    },
     pnlBadgePositive: {
       backgroundColor: 'rgba(16, 185, 129, 0.15)',
     },
@@ -865,6 +872,7 @@ const getStyles = (colors: ThemeColors) => {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
+      gap: 8,
       marginBottom: 10,
       paddingHorizontal: 2,
     },
@@ -873,12 +881,14 @@ const getStyles = (colors: ThemeColors) => {
       fontFamily: 'Manrope_700Bold',
       fontSize: 13,
       color: colors.onSurface,
+      flexShrink: 1,
     },
     calendarCount: {
       ...typography.bodyMd,
       fontSize: 11,
       color: colors.primary,
       fontFamily: 'Manrope_700Bold',
+      flexShrink: 0,
     },
     calendarScroll: {
       gap: 10,

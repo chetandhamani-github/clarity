@@ -36,6 +36,8 @@ export function getCurrentAppVersion(): string {
   return Constants.expoConfig?.version ?? '1.0.0';
 }
 
+const DEVICE_REGISTER_TIMEOUT_MS = 25000;
+
 /**
  * Silently registers device with retry logic.
  * Never throws or blocks app startup.
@@ -74,7 +76,14 @@ export async function registerDevice(
     try {
       const response = await apiClient.post<DeviceRegistrationResponse>(
         '/api/v1/devices/register',
-        payload
+        payload,
+        {
+          headers: {
+            'X-Installation-Id': payload.installationId,
+            ...(payload.deviceKey ? { 'X-Device-Key': payload.deviceKey } : {}),
+          },
+          timeoutMs: DEVICE_REGISTER_TIMEOUT_MS,
+        }
       );
       return response;
     } catch {
@@ -83,7 +92,7 @@ export async function registerDevice(
         return null;
       }
       // Exponential backoff
-      await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
+      await new Promise((resolve) => setTimeout(resolve, attempt * 2000));
     }
   }
 

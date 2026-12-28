@@ -223,7 +223,7 @@ export function CategoryCapModal({
                         onRemove(category);
                       }}
                     >
-                      <Text style={styles.removeBtnText}>Remove Cap</Text>
+                      <Text style={styles.removeBtnText} numberOfLines={1}>Remove Cap</Text>
                     </TouchableOpacity>
                   )}
                   <TouchableOpacity
@@ -401,12 +401,14 @@ const getStyles = (colors: ThemeColors) => {
       borderColor: colors.error,
       alignItems: 'center',
       justifyContent: 'center',
+      flexShrink: 0,
     },
     removeBtnText: {
       ...typography.labelMd,
       fontFamily: typography.fontFamilies.bold,
       fontSize: 13,
       color: colors.error,
+      flexShrink: 0,
     },
     saveBtn: {
       flex: 1,

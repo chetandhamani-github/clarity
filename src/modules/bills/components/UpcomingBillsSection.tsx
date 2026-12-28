@@ -326,15 +326,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
     marginBottom: 12,
   },
   headerTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    flex: 1,
+    flexShrink: 1,
   },
   title: {
     ...typography.headlineSm,
+    flexShrink: 1,
   },
   countBadge: {
     paddingHorizontal: 8,

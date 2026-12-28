@@ -222,5 +222,35 @@ class ApiProtectionInterceptorTest {
                 .extracting(e -> ((ApiException) e).getStatus())
                 .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
     }
+
+    @Test
+    @DisplayName("Device endpoints allow multiple distinct devices behind the same shared IP")
+    void shouldAllowManyDistinctDevicesBehindSharedIp() {
+        for (int i = 0; i < 40; i++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/v1/devices/install-shared-" + i + "/status");
+            req.setRemoteAddr("198.51.100.77");
+            req.addHeader("X-Device-Key", String.format("device-key-shared-%08d", i));
+            assertThat(interceptor.preHandle(req, new MockHttpServletResponse(), new Object())).isTrue();
+        }
+    }
+
+    @Test
+    @DisplayName("Device endpoints enforce per-IP ceiling across rotated device keys")
+    void shouldRateLimitDevicesByIpCeiling() {
+        for (int i = 0; i < 120; i++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/v1/devices/register");
+            req.setRemoteAddr("198.51.100.88");
+            req.addHeader("X-Device-Key", String.format("device-key-burst-%08d", i));
+            assertThat(interceptor.preHandle(req, new MockHttpServletResponse(), new Object())).isTrue();
+        }
+
+        MockHttpServletRequest blockedReq = new MockHttpServletRequest("POST", "/api/v1/devices/register");
+        blockedReq.setRemoteAddr("198.51.100.88");
+        blockedReq.addHeader("X-Device-Key", "device-key-burst-99999999");
+        assertThatThrownBy(() -> interceptor.preHandle(blockedReq, new MockHttpServletResponse(), new Object()))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).getStatus())
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+    }
 }
 

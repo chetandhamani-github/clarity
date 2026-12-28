@@ -248,4 +248,32 @@ class DeviceServiceTest {
 
         assertEquals(DeviceStatus.BLOCKED, response.getStatus());
     }
+
+    @Test
+    @DisplayName("getDeviceStatus returns more restrictive status when installationId and deviceKey match different rows")
+    void shouldReturnMostRestrictiveStatusAcrossKeyAndInstallRows() {
+        Device activeInstallRow = Device.builder()
+                .id(UUID.randomUUID())
+                .installationId("shared-install-id")
+                .status(DeviceStatus.ACTIVE)
+                .build();
+        Device blockedKeyRow = Device.builder()
+                .id(UUID.randomUUID())
+                .installationId("older-install-id")
+                .deviceKey("device-key-abcdef1234567890")
+                .status(DeviceStatus.BLOCKED)
+                .build();
+
+        when(deviceRepository.findByDeviceKey("device-key-abcdef1234567890"))
+                .thenReturn(Optional.of(blockedKeyRow));
+        when(deviceRepository.findByInstallationId("shared-install-id"))
+                .thenReturn(Optional.of(activeInstallRow));
+
+        DeviceStatusResponse response = deviceService.getDeviceStatus(
+                "shared-install-id",
+                "device-key-abcdef1234567890"
+        );
+
+        assertEquals(DeviceStatus.BLOCKED, response.getStatus());
+    }
 }
